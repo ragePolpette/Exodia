@@ -111,6 +111,8 @@ export class ExodiaService {
       server: "exodia",
       version,
       state: this.scheduler.state,
+      // True also while the running cycle ends: `state` says "running" until then.
+      paused: this.scheduler.paused,
       dryRun: this.settings.dryRun
     };
   }
@@ -122,6 +124,8 @@ export class ExodiaService {
     const questions = interaction?.enabled ? await new InteractionStore(interaction.storeFile).list() : [];
     return {
       state: this.scheduler.state,
+      // True also while the running cycle ends: `state` says "running" until then.
+      paused: this.scheduler.paused,
       dryRun: this.settings.dryRun,
       trustLevel: resolveExecutionTrustLevel(this.config, this.settings),
       runtime: {

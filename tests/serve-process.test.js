@@ -92,7 +92,7 @@ test("serve works through a ticket, publishes the contract and is switched off f
   const status = await call("GET", "/admin/status");
   assert.equal(status.state, "idle", "whoever hears that the cycle has ended finds it ended");
   assert.deepEqual(Object.keys(status), [
-    "code", "state", "dryRun", "trustLevel", "runtime", "startedAt", "lastCycle", "nextCycleAt", "queue", "approvals",
+    "code", "state", "paused", "dryRun", "trustLevel", "runtime", "startedAt", "lastCycle", "nextCycleAt", "queue", "approvals",
     "budget", "memory", "counters"
   ]);
   assert.deepEqual([status.state, status.dryRun, status.trustLevel], ["idle", false, "mcp-write"]);
@@ -130,6 +130,12 @@ test("a shutdown in the middle of the implementation is orderly and visible", as
   await service.until(() => isImplementing(project));
 
   assert.equal((await call("GET", "/health", {})).state, "running");
+  // A pause during a cycle is visible at once, although the state stays "running" until it ends.
+  for (const [action, paused] of [["pause", true], ["resume", false]]) {
+    assert.deepEqual(await call("POST", `/admin/${action}`), { code: 202, ok: true, state: "running" });
+    const { state, paused: health } = await call("GET", "/health", {});
+    assert.deepEqual([state, health, (await call("GET", "/admin/status")).paused], ["running", paused, paused]);
+  }
   assert.equal(project.state.claims.size, 1);
   const { items: [item] } = await call("GET", "/admin/items");
   assert.deepEqual([item.status, item.phase, item.repoTarget], ["running", "implementation", "public-web"]);

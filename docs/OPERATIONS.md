@@ -72,7 +72,7 @@ Actions answer 202, or 409 when they do not fit the current state.
 curl -H "Authorization: Bearer $EXODIA_ADMIN_TOKEN" http://127.0.0.1:8786/admin/status
 ```
 
-The states are `idle`, `running`, `paused` and `stopping`. A pause requested during a cycle shows as `paused` only when that cycle has ended.
+The states are `idle`, `running`, `paused` and `stopping`. A pause requested during a cycle shows as state `paused` only when that cycle has ended; the field `paused` in `/health` and `/admin/status` is `true` at once.
 
 ## From the dashboard
 

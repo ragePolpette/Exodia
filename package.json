@@ -11,6 +11,7 @@
     "triage": "node src/cli.js triage --config ./config/harness.config.example.json --dry-run",
     "execute": "node src/cli.js execute --config ./config/harness.config.example.json --dry-run --report execution",
     "audit": "node src/cli.js audit --config ./config/harness.config.example.json",
+    "doctor": "node src/cli.js doctor --config ./config/harness.config.example.json",
     "review": "node src/cli.js review --config ./config/harness.config.example.json",
     "test": "node --test",
     "lint": "eslint ."

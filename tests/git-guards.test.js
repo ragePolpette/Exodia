@@ -193,7 +193,7 @@ test("a failed build on a commit of somebody else starts no paid work", async (t
   await project.cycle();
   const branch = project.state.pullRequests[0].source_branch;
   const other = path.join(project.root, "other");
-  await git(project.root, "clone", "-q", "-b", branch, project.origin, other);
+  await git(project.root, "clone", "-q", "-c", "core.autocrlf=false", "-b", branch, project.origin, other);
   await git(other, "config", "user.name", "Somebody");
   await git(other, "config", "user.email", "somebody@example.invalid");
   await writeFile(path.join(other, "EXODIA.md"), "STRANGER ORDER\n");

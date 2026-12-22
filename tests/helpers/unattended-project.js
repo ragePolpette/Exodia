@@ -116,7 +116,7 @@ export async function createUnattendedProject(t, { scenario = {}, tickets, overr
   const origin = path.join(root, "origin.git");
   const worktree = path.join(root, "worktree");
   await git(root, "init", "-q", "--bare", "-b", "main", origin);
-  await git(root, "clone", "-q", origin, worktree);
+  await git(root, "clone", "-q", "-c", "core.autocrlf=false", origin, worktree);
   await git(worktree, "config", "user.name", "Exodia Test");
   await git(worktree, "config", "user.email", "exodia@example.invalid");
   await git(worktree, "checkout", "-q", "-B", "main");

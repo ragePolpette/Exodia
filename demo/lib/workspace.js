@@ -15,14 +15,14 @@ async function createRepositories(root) {
   const worktree = path.join(root, "worktree");
   const people = path.join(root, "people");
   await git(root, "init", "-q", "--bare", "-b", "main", origin);
-  await git(root, "clone", "-q", origin, people);
+  await git(root, "clone", "-q", "-c", "core.autocrlf=false", origin, people);
   await setIdentity(people, reviewer);
   await cp(fromDemo("template"), people, { recursive: true });
   await git(people, "checkout", "-q", "-B", "main");
   await git(people, "add", "-A");
   await git(people, "commit", "-q", "-m", "chore: first version");
   await git(people, "push", "-q", "-u", "origin", "main");
-  await git(root, "clone", "-q", origin, worktree);
+  await git(root, "clone", "-q", "-c", "core.autocrlf=false", origin, worktree);
   await setIdentity(worktree, "Exodia Demo");
   return { origin, worktree, people };
 }

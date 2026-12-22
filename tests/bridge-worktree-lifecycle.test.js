@@ -36,7 +36,7 @@ async function createWorktreeFixture() {
   await git(seed, ["commit", "-m", "seed"]);
   await git(seed, ["remote", "add", "origin", origin]);
   await git(seed, ["push", "origin", "main"]);
-  await git(root, ["clone", origin, worktree]);
+  await git(root, ["clone", "-c", "core.autocrlf=false", origin, worktree]);
   await git(worktree, ["config", "user.email", "exodia@example.invalid"]);
   await git(worktree, ["config", "user.name", "Exodia Test"]);
   await writeFile(registryFile, "[mcp_servers.llm_bitbucket_mcp]\ncommand = \"node\"\n");

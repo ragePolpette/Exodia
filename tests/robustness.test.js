@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
+import { setTimeout } from "node:timers/promises";
 
 import { FileMemoryStore } from "../src/memory/file-memory-store.js";
 import { runHarness } from "../src/orchestration/run-harness.js";
@@ -72,14 +73,19 @@ test("file memory store readers never observe a partially written file", async (
       } catch (error) {
         parseErrors.push(error.message);
       }
+      // Without a break the file is always open, and Windows never lets the writer replace it.
+      await setTimeout(1);
     }
   })();
 
-  for (let index = 0; index < 15; index += 1) {
-    await store.saveAll([{ index, payload }]);
+  try {
+    for (let index = 0; index < 15; index += 1) {
+      await store.saveAll([{ index, payload }]);
+    }
+  } finally {
+    writing = false;
+    await reader;
   }
-  writing = false;
-  await reader;
 
   assert.deepEqual(parseErrors, []);
   assert.equal(JSON.parse(await readFile(filePath, "utf8"))[0].index, 14);

@@ -100,7 +100,7 @@ The main risk that remains: running `npm test` runs code the agent has just writ
 
 ## What it costs and how long it takes
 
-Measured in two live runs of the demo story: three tickets and one review round on a small sample repository, with the `sonnet` model alias.
+Measured in two live runs of the demo story: three tickets and one review round on a small sample repository.
 
 | | Run 1 | Run 2 |
 | --- | --- | --- |

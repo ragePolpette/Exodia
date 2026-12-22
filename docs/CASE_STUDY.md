@@ -9,7 +9,7 @@ On 22 December 2026 Exodia worked through three tickets with a live model, twice
 | Part | What it was |
 | --- | --- |
 | Machine | Linux |
-| Agent | Claude Code CLI 2.1.355, `claude -p`, model alias `sonnet` |
+| Agent | Claude Code CLI 2.1.355, `claude -p` |
 | Exodia | the real `serve`, with real git, tests and policies |
 | Memory | a real llm-memory server, full-text search only |
 | Jira and Bitbucket | **sandbox MCP servers** with the tool names and arguments Exodia uses |

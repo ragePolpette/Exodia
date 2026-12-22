@@ -72,7 +72,8 @@ test("finished work that can never be published goes to a person", async (t) => 
 
   const item = await project.workItems.get("WEB-1");
   assert.equal(item.status, "needs_human");
-  assert.match(item.reason, /finished on the local branch/);
+  const [, branch, commit] = item.reason.match(/finished on the local branch (\S+) \((\w+)\)/);
+  assert.equal((await git(project.worktree, "rev-parse", branch)).slice(0, commit.length), commit, "it is where it is said to be");
   assert.equal((await project.cycle()).intake, 0, "and is not paid for again");
 });
 

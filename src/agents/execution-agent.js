@@ -764,7 +764,9 @@ export class ExecutionAgent {
         return this.service.buildPlannedResult(scopedTicket, "failed", reason, extras);
       }
 
-      return await this.finishWithoutPullRequest(scopedTicket, state, executionMode, "failed", reason, extras);
+      // A finished commit stays on its local branch: it is published later, or by a person.
+      const leftover = state.committed ? { ...state, startSha: "" } : state;
+      return await this.finishWithoutPullRequest(scopedTicket, leftover, executionMode, "failed", reason, extras);
     } finally {
       await this.worktreeClaims.release(state.worktreeClaim);
     }

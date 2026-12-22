@@ -100,16 +100,16 @@ The main risk that remains: running `npm test` runs code the agent has just writ
 
 ## What it costs and how long it takes
 
-Measured in two live runs of the demo story: three tickets and one review round on a small sample repository.
+Measured in five live runs of the demo story: three tickets and one review round on a small sample repository.
 
-| | Run 1 | Run 2 |
+| | Four complete runs | One run that stopped |
 | --- | --- | --- |
-| Checks passed | 21 of 21 | 21 of 21 |
-| Total time | 276 s | 268 s |
-| Model calls | 17 | 17 |
-| Cost reported by the CLI | 1.46 USD | 1.30 USD |
+| Checks passed | 21 of 21, each | 12 of 21 |
+| Total time | 261 to 292 s | 208 s |
+| Model calls | 17 | 14 |
+| Cost reported by the CLI | 1.16 to 1.46 USD | 1.06 USD |
 
-Two runs on a toy repository show that the loop works. They do not predict the cost or the success rate on your code. Details, and what went wrong on the way, are in [docs/CASE_STUDY.md](docs/CASE_STUDY.md).
+The run that stopped showed a defect in Exodia, which is fixed; the last two runs came after the fix. Runs on a toy repository show that the loop works. They do not predict the cost or the success rate on your code. Details, and what went wrong on the way, are in [docs/CASE_STUDY.md](docs/CASE_STUDY.md).
 
 ## Quick start
 
@@ -159,7 +159,6 @@ Version 0.1.0, in active development, not published as a package.
 
 - a real Jira, Bitbucket or SQL Server
 - Windows or macOS; Windows code paths are covered only by unit tests that ran on Linux
-- the live demo after the last round of security fixes; the scripted demo and the test suite did run after them
 - `serve` for hours or days
 - live runs with any provider other than `claude-code`
 

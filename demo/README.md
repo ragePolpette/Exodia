@@ -34,6 +34,6 @@ npm run demo -- --live --memory http://127.0.0.1:8767/mcp
 npm run demo -- --help
 ```
 
-`--live` spends money, at most `--max-usd` as reported by the CLI; a run cost about 1.40 USD in our two measured runs. Behind a proxy the agent also needs `--env-passthrough HTTPS_PROXY,NODE_EXTRA_CA_CERTS` (names only, values are never printed). If your `llm-memory` asks for a token, set `LLM_MEMORY_API_TOKEN`.
+`--live` spends money, at most `--max-usd` as reported by the CLI; a complete run cost between 1.16 and 1.46 USD in the ones we measured. Behind a proxy the agent also needs `--env-passthrough HTTPS_PROXY,NODE_EXTRA_CA_CERTS` (names only, values are never printed). If your `llm-memory` asks for a token, set `LLM_MEMORY_API_TOKEN`.
 
 Everything a run creates is in `data/demo/<time>/`, which git ignores: the repositories, the configuration, the logs, `report.json` and `transcript.txt`.

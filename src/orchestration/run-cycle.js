@@ -5,7 +5,7 @@ import { runLockHeldCode, withRunLock } from "../scheduling/run-lock.js";
 import { redactText } from "../security/redaction.js";
 import { createCycleId, CycleStore } from "./cycle-store.js";
 import { TicketIntake } from "./intake.js";
-import { createRunContext, createRunServices, recoverInterruptedRun } from "./run-context.js";
+import { checkConnectedServers, createRunContext, createRunServices, recoverInterruptedRun } from "./run-context.js";
 import { summarizeQueue, WorkItemStore } from "./work-item-store.js";
 
 const counterByEvent = {
@@ -93,6 +93,7 @@ async function runLockedCycle({ context, cycles, workItems, emit }) {
   try {
     services = createRunServices(context);
     await recoverInterruptedRun(context, services);
+    await checkConnectedServers(context, services);
 
     const followUps = await new PullRequestFollowUpService({
       config,

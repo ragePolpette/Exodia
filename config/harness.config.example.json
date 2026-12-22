@@ -12,7 +12,8 @@
         "ticketSource": "config.mockTickets"
       },
       "mcp": {
-        "server": "atlassian_rovo_mcp",
+        "server": "atlassian",
+        "cloudId": "your-site.atlassian.net",
         "jql": "project = YOUR_PROJECT AND statusCategory != Done",
         "filterId": ""
       }
@@ -75,9 +76,9 @@
         "existingPullRequests": []
       },
       "mcp": {
-        "server": "llm_bitbucket_mcp",
-        "repository": "your-repository",
-        "project": "YOUR_PROJECT",
+        "server": "atlassian",
+        "workspaceId": "your-workspace",
+        "repoId": "your-repository",
         "workspaceRoot": "C:\\path\\to\\your\\workspace",
         "operations": {
           "findOpenPullRequest": {

@@ -9,6 +9,7 @@ import { redactText } from "../security/redaction.js";
 import { TicketMapper } from "../targeting/ticket-mapper.js";
 import { renderTriageReport } from "../triage/render-triage-report.js";
 import {
+  checkConnectedServers,
   createRunContext,
   createRunServices,
   recoverInterruptedRun,
@@ -285,6 +286,7 @@ export async function runHarness({
 
     if (!givenServices) {
       await recoverInterruptedRun(context, services);
+      await checkConnectedServers(context, services);
     }
 
     const memoryBefore = await ticketMemoryAdapter.listRecords();

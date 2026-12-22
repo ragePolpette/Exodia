@@ -33,11 +33,18 @@ export const envelopes = {
 /**
  * Streamable HTTP MCP server on a random loopback port. `tools` maps a tool name to a function
  * (args) => tool result; calls, authorization headers and closed sessions are recorded.
+ * `schemas` gives tools an input schema, `toolsPerPage` lists them in pages, `requiredHeader` is a
+ * complete authorization header.
  */
-export async function startFakeMcpServer(tools, { requiredToken = "" } = {}) {
+export async function startFakeMcpServer(
+  tools,
+  { requiredToken = "", requiredHeader = requiredToken && `Bearer ${requiredToken}`, schemas = {}, toolsPerPage = 1000, refusal = "" } = {}
+) {
   const calls = [];
   const sessions = new Map();
   const state = { opened: 0, closed: 0 };
+  const listed = { pages: 0 };
+  const authorizations = new Set();
 
   async function openSession() {
     const transport = new StreamableHTTPServerTransport({
@@ -52,9 +59,17 @@ export async function startFakeMcpServer(tools, { requiredToken = "" } = {}) {
       }
     });
     const server = new Server({ name: "fake-mcp", version: "1.0.0" }, { capabilities: { tools: {} } });
-    server.setRequestHandler(ListToolsRequestSchema, async () => ({
-      tools: Object.keys(tools).map((name) => ({ name, inputSchema: { type: "object" } }))
-    }));
+    server.setRequestHandler(ListToolsRequestSchema, async ({ params }) => {
+      const start = Number(params?.cursor ?? 0);
+      const names = Object.keys(tools);
+      listed.pages += 1;
+      return {
+        tools: names
+          .slice(start, start + toolsPerPage)
+          .map((name) => ({ name, inputSchema: schemas[name] ?? { type: "object" } })),
+        ...(start + toolsPerPage < names.length ? { nextCursor: `${start + toolsPerPage}` } : {})
+      };
+    });
     server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
       calls.push({ name: params.name, args: params.arguments });
       const tool = tools[params.name];
@@ -65,8 +80,10 @@ export async function startFakeMcpServer(tools, { requiredToken = "" } = {}) {
   }
 
   const httpServer = createServer((request, response) => {
-    if (requiredToken && request.headers.authorization !== `Bearer ${requiredToken}`) {
-      response.writeHead(401).end();
+    authorizations.add(request.headers.authorization ?? "");
+    if (requiredHeader && request.headers.authorization !== requiredHeader) {
+      // A careless server repeats what it was sent.
+      response.writeHead(401).end(refusal && `${refusal} ${request.headers.authorization}`);
       return;
     }
 
@@ -81,6 +98,8 @@ export async function startFakeMcpServer(tools, { requiredToken = "" } = {}) {
     url: `http://127.0.0.1:${httpServer.address().port}/mcp`,
     calls,
     state,
+    listed,
+    authorizations,
     async close() {
       await Promise.all([...sessions.values()].map((transport) => transport.close()));
       httpServer.closeAllConnections();

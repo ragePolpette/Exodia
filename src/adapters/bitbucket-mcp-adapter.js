@@ -47,10 +47,9 @@ export class McpBitbucketAdapter {
     baseBranch = "",
     allowMerge = false,
     client,
-    server = "llm_bitbucket_mcp",
-    repository = "",
-    repositoryId = "",
-    project = "",
+    server = "atlassian",
+    workspaceId = "",
+    repoId = "",
     workspaceRoot = "",
     ...options
   } = {}) {
@@ -58,9 +57,10 @@ export class McpBitbucketAdapter {
     this.allowMerge = allowMerge;
     this.client = client;
     this.server = server;
-    this.repository = repository;
-    this.repositoryId = repositoryId;
-    this.project = project;
+    this.workspaceId = workspaceId;
+    this.repoId = repoId;
+    // The name execution.allowedRepositories is compared with.
+    this.repository = repoId;
     this.workspaceRoot = workspaceRoot;
     this.options = options;
     this.kind = "mcp";
@@ -93,8 +93,6 @@ export class McpBitbucketAdapter {
       server: this.server,
       action: this.resolveOperation("createBranch", "createBranch"),
       payload: {
-        repository: this.repository,
-        project: this.project,
         workspaceRoot: this.workspaceRoot,
         baseBranch: this.baseBranch,
         branchName,
@@ -108,7 +106,6 @@ export class McpBitbucketAdapter {
       server: this.server,
       action: this.resolveOperation("checkoutBranch", "checkoutBranch"),
       payload: {
-        repository: this.repository,
         workspaceRoot: this.workspaceRoot,
         branchName,
         ticket
@@ -121,7 +118,6 @@ export class McpBitbucketAdapter {
       server: this.server,
       action: this.resolveOperation("createCommit", "createCommit"),
       payload: {
-        repository: this.repository,
         workspaceRoot: this.workspaceRoot,
         branchName,
         commitMessage,
@@ -136,7 +132,6 @@ export class McpBitbucketAdapter {
       server: this.server,
       action: this.resolveOperation("resetWorkspace", "resetWorkspace"),
       payload: {
-        repository: this.repository,
         workspaceRoot: this.workspaceRoot,
         branchName,
         ticket
@@ -149,7 +144,8 @@ export class McpBitbucketAdapter {
       server: this.server,
       action: this.resolveOperation("pushBranch", "pushBranch"),
       payload: {
-        repository: this.repository,
+        workspaceId: this.workspaceId,
+        repoId: this.repoId,
         workspaceRoot: this.workspaceRoot,
         branchName,
         ticket
@@ -165,9 +161,8 @@ export class McpBitbucketAdapter {
       server: this.server,
       action: this.resolveOperation("openPullRequest", "openPullRequest"),
       payload: {
-        repository: this.repository,
-        repositoryId: this.repositoryId,
-        project: this.project,
+        workspaceId: this.workspaceId,
+        repoId: this.repoId,
         sourceBranch: branchName,
         targetBranch: this.baseBranch,
         title: `[${ticket.key}] ${ticket.summary}`,
@@ -195,9 +190,8 @@ export class McpBitbucketAdapter {
       server: this.server,
       action,
       payload: {
-        repository: this.repository,
-        repositoryId: this.repositoryId,
-        project: this.project,
+        workspaceId: this.workspaceId,
+        repoId: this.repoId,
         sourceBranch: branchName,
         targetBranch: this.baseBranch,
         ticket
@@ -217,7 +211,7 @@ export class McpBitbucketAdapter {
     return this.client.request({
       server: this.server,
       action: this.resolveOperation(operation, operation),
-      payload: { repository: this.repository, repositoryId: this.repositoryId, pullRequestId, ...extras }
+      payload: { workspaceId: this.workspaceId, repoId: this.repoId, pullRequestId, ...extras }
     });
   }
 
@@ -246,7 +240,6 @@ export class McpBitbucketAdapter {
       server: this.server,
       action: this.resolveOperation("checkoutPullRequestBranch", "checkoutPullRequestBranch"),
       payload: {
-        repository: this.repository,
         workspaceRoot: this.workspaceRoot,
         baseBranch: this.baseBranch,
         branchName,
@@ -259,7 +252,7 @@ export class McpBitbucketAdapter {
     return this.client.request({
       server: this.server,
       action: this.resolveOperation("stashInterruptedWork", "stashInterruptedWork"),
-      payload: { repository: this.repository, workspaceRoot: this.workspaceRoot, branchName }
+      payload: { workspaceRoot: this.workspaceRoot, branchName }
     });
   }
 

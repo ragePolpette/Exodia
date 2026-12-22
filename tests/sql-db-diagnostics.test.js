@@ -39,7 +39,7 @@ test("triage does not require sql diagnostics when tickets do not request them",
       bitbucket: {
         kind: "mock",
         mock: { workspaceRoot: workspace },
-        mcp: { server: "llm-bitbucket-mcp" }
+        mcp: { server: "atlassian" }
       }
     },
     execution: {
@@ -113,7 +113,7 @@ test("sql diagnostics are used on demand in triage and execution", async () => {
       bitbucket: {
         kind: "mock",
         mock: { workspaceRoot: workspace },
-        mcp: { server: "llm-bitbucket-mcp" }
+        mcp: { server: "atlassian" }
       }
     },
     execution: {

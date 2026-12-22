@@ -71,6 +71,9 @@ export async function checkWorkspace(config, { repositoryRoot = exodiaRepository
   return pass("workspace", `${workspaceRoot} is a clean git worktree`);
 }
 
+// Account ids and uuids are long and contain digits, which tells them from names and email addresses.
+const accountIdPattern = /^(?=.*\d)[\w:{}-]{24,}$/;
+
 export function checkExecutionPolicies(config = {}) {
   if (!requestsRealExecution(config)) {
     return [pass("policies", "dry run: nothing is written, pushed or opened")];
@@ -80,6 +83,7 @@ export function checkExecutionPolicies(config = {}) {
   const isEmpty = (value) => !Array.isArray(value) || value.length === 0;
   const pathPrefixes = Object.values(verification.allowedPathPrefixesByRepo ?? {});
   const needsResponders = interaction.enabled || (workflow.humanApprovalPolicy ?? "skip") !== "skip";
+  const namesInsteadOfIds = (followUp.allowedReviewers ?? []).filter((entry) => !accountIdPattern.test(entry));
   const problems = [
     adapters.bitbucket?.kind !== "mcp" && 'adapters.bitbucket.kind must be "mcp"',
     execution.trustLevel !== "mcp-write" && 'execution.trustLevel must be "mcp-write"',
@@ -94,7 +98,9 @@ export function checkExecutionPolicies(config = {}) {
     isEmpty(execution.allowedBaseBranches) && "execution.allowedBaseBranches is empty, any base branch is accepted",
     needsResponders && isEmpty(interaction.allowedResponders) && "interaction.allowedResponders is empty, no human answer will be accepted",
     followUp.enabled && isEmpty(followUp.allowedReviewers) &&
-      "followUp.allowedReviewers is empty, review comments will be ignored (use the display names Bitbucket shows)",
+      "followUp.allowedReviewers is empty, review comments will be ignored (list the Atlassian account ids of the reviewers)",
+    followUp.enabled && namesInsteadOfIds.length > 0 &&
+      `followUp.allowedReviewers contains ${namesInsteadOfIds.length} value(s) that are no account id or uuid: names and email addresses are never accepted there`,
     !agentRuntime.budget?.maxUsdPerRun && "agentRuntime.budget.maxUsdPerRun is 0, spending is not limited"
   ].filter(Boolean);
 

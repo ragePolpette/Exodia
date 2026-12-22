@@ -10,17 +10,18 @@ export const triageStatuses = [
   "feasible_low_confidence",
   "blocked",
   "deferred_budget",
+  "deferred_unavailable",
   "interrupted"
 ];
 
-export const verificationStatuses = ["approved", "blocked", "needs_review", "deferred_budget", "interrupted"];
+export const verificationStatuses = ["approved", "blocked", "needs_review", "deferred_budget", "deferred_unavailable", "interrupted"];
 export const auditVerdicts = ["approved", "needs_refinement", "blocked"];
 
 export const terminalOutcomes = ["not_feasible", "pr_opened", "implemented", "blocked", "merged", "declined"];
 
 /** Work that did not run to its end for reasons unrelated to the ticket: nothing is remembered about it. */
 export function isDeferredStatus(status) {
-  return status === "deferred_budget" || status === "interrupted";
+  return ["deferred_budget", "deferred_unavailable", "interrupted"].includes(status);
 }
 
 export function assertTriageStatus(status) {

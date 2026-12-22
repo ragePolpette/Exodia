@@ -8,6 +8,7 @@ import { InteractionService } from "../interaction/interaction-service.js";
 import { InteractionStore } from "../interaction/interaction-store.js";
 import { createLogger } from "../logging/logger.js";
 import { resolveRunLogPaths, RunLogStore } from "../logging/run-log-store.js";
+import { checkToolsAction } from "../mcp/create-mcp-client.js";
 import { FileMemoryStore } from "../memory/file-memory-store.js";
 import { ChildRegistry } from "../process/child-registry.js";
 import { TicketWorkflowStore } from "./ticket-workflow-store.js";
@@ -113,8 +114,27 @@ export function createRunServices(context) {
     workflowStore,
     interactionService,
     executionAgent,
-    childRegistry
+    childRegistry,
+    mcpClient
   };
+}
+
+/**
+ * Fails before any ticket is touched when nobody is signed in to Atlassian or its tools are not the
+ * ones Exodia knows. Tickets and pull requests stay as they are and are taken up by the next run.
+ */
+export async function checkConnectedServers({ config }, { mcpClient }) {
+  if (config.mcpBridge?.mode !== "external") {
+    return;
+  }
+  const adaptersByServer = new Map();
+  for (const adapter of ["jira", "bitbucket"].filter((name) => config.adapters[name].kind === "mcp")) {
+    const { server } = config.adapters[adapter].mcp;
+    adaptersByServer.set(server, [...(adaptersByServer.get(server) ?? []), adapter]);
+  }
+  for (const [server, adapters] of adaptersByServer) {
+    await mcpClient.request({ server, action: checkToolsAction, payload: { adapters } });
+  }
 }
 
 /** Ends the processes of a killed run and tidies up its worktree. The caller holds the run lock. */

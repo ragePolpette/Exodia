@@ -1,9 +1,13 @@
 #!/usr/bin/env node
 
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
 
-import { handleBridgeRequest, McpToolError } from "./bridge-core.js";
+import { handleBridgeRequest, McpToolError, parseServerRegistryToml } from "./bridge-core.js";
+import { bridgeCredentialVariables, createBridgeEnv, hideBridgeCredentials, hideSecretsInAnswer, takeBridgeCredentials } from "../security/bridge-credentials.js";
+import { listCredentialVariables } from "./tool-call.js";
+import { McpUnavailableError } from "./unavailable.js";
 
 function readJsonFromStdin() {
   return new Promise((resolve, reject) => {
@@ -39,19 +43,34 @@ function parseArgs(argv) {
   return options;
 }
 
+/** Git, its hooks and local servers are started from here: they must not inherit any credential. */
+async function takeRegistryCredentials(registryFile) {
+  const registry = parseServerRegistryToml(await readFile(registryFile, "utf8"));
+  takeBridgeCredentials(process.env, [
+    ...bridgeCredentialVariables,
+    ...Object.values(registry).flatMap(listCredentialVariables)
+  ]);
+}
+
 async function main() {
   const options = parseArgs(process.argv.slice(2));
+  await takeRegistryCredentials(options.registryFile);
   const request = await readJsonFromStdin();
   const response = await handleBridgeRequest({
     ...options,
-    request
+    request,
+    processEnv: createBridgeEnv()
   });
-  process.stdout.write(JSON.stringify(response));
+  process.stdout.write(hideSecretsInAnswer(JSON.stringify(response)));
 }
 
 function describeError(error) {
   if (error instanceof McpToolError) {
     return { type: "tool", code: error.code, message: error.message };
+  }
+
+  if (error instanceof McpUnavailableError) {
+    return { type: "unavailable", code: error.code, message: error.message };
   }
 
   const cause = error?.cause?.code ? ` (${error.cause.code})` : "";
@@ -60,6 +79,6 @@ function describeError(error) {
 
 main().catch((error) => {
   // One JSON line: the calling process rebuilds the error from it, so a tool failure keeps its code.
-  process.stderr.write(`${JSON.stringify({ error: describeError(error) })}\n`);
-  process.exitCode = 1;
+  // Then the end, at once: a request the server never answered would keep the process alive.
+  process.stderr.write(`${hideBridgeCredentials(JSON.stringify({ error: describeError(error) }))}\n`, () => process.exit(1));
 });

@@ -10,6 +10,7 @@ import { renderMonitoringSnapshot } from "./monitoring/render-monitor-report.js"
 import { renderPublishReadinessReport, runPublishReadinessReview } from "./review/publish-readiness.js";
 import { resolveWorkspaceRootForChecks } from "./review/resolve-check-workspace.js";
 import { resolveScheduleProfile, withRunLock } from "./scheduling/scheduling-service.js";
+import { hideBridgeCredentials, takeBridgeCredentials } from "./security/bridge-credentials.js";
 import { renderScanReport, scanWorkspace } from "./security/public-hygiene.js";
 import { releaseHeldLocksSync } from "./scheduling/run-lock.js";
 import { serve } from "./serve/serve.js";
@@ -238,6 +239,7 @@ async function runServeCommand(options) {
 }
 
 async function main() {
+  takeBridgeCredentials();
   const options = parseArgs(process.argv.slice(2));
   if (options.help) {
     console.log(renderHelp());
@@ -271,7 +273,7 @@ async function main() {
 
   if (options.command === "doctor") {
     const result = await runDoctor(await loadConfig(options.configPath), { probe: options.probe });
-    console.log(options.json ? JSON.stringify(result, null, 2) : renderDoctorReport(result));
+    console.log(hideBridgeCredentials(options.json ? JSON.stringify(result, null, 2) : renderDoctorReport(result)));
     if (result.status !== "passed") {
       process.exitCode = 1;
     }
@@ -399,6 +401,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error(error instanceof Error ? error.stack : String(error));
+  console.error(hideBridgeCredentials(error instanceof Error ? error.stack : String(error)));
   process.exitCode = 1;
 });

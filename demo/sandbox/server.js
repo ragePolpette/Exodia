@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Stdio MCP server that plays Jira, Bitbucket and llm-memory for the demo.
-// Usage: server.js <tracker|forge|memory> <state directory> <bare repository>
+// Usage: server.js <atlassian|memory> <state directory> <bare repository>
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
@@ -9,11 +9,14 @@ import { createMemoryTools } from "./memory.js";
 import { SandboxStore } from "./store.js";
 import { createTrackerTools } from "./tracker.js";
 
+// Atlassian answers tools/list in pages and declares a type for every argument.
+const toolsPerPage = 5;
+const integerArguments = new Set(["maxResults", "startAt", "page", "pagelen", "prId", "parentCommentId"]);
+
 const [service, stateDirectory, originPath] = process.argv.slice(2);
 const store = new SandboxStore(stateDirectory);
 const tools = {
-  tracker: () => createTrackerTools(store),
-  forge: () => createForgeTools(store, { originPath }),
+  atlassian: () => ({ ...createTrackerTools(store), ...createForgeTools(store, { originPath }) }),
   memory: () => createMemoryTools(store)
 }[service]();
 
@@ -41,17 +44,31 @@ function assertArguments(name, { required = [], optional = [] }, args) {
   }
 }
 
-const server = new Server({ name: `exodia-sandbox-${service}`, version: "1.0.0" }, { capabilities: { tools: {} } });
-server.setRequestHandler(ListToolsRequestSchema, async () => ({
-  tools: Object.entries(tools).map(([name, { required = [], optional = [] }]) => ({
+function describeArgument(name) {
+  if (service === "memory") {
+    return {};
+  }
+  return name === "fields" ? { type: "array" } : { type: integerArguments.has(name) ? "integer" : "string" };
+}
+
+function describeTools() {
+  return Object.entries(tools).map(([name, { required = [], optional = [] }]) => ({
     name,
     inputSchema: {
       type: "object",
-      properties: Object.fromEntries([...required, ...optional].map((key) => [key, {}])),
+      properties: Object.fromEntries([...required, ...optional].map((key) => [key, describeArgument(key)])),
       required
     }
-  }))
-}));
+  }));
+}
+
+const server = new Server({ name: `exodia-sandbox-${service}`, version: "1.0.0" }, { capabilities: { tools: {} } });
+server.setRequestHandler(ListToolsRequestSchema, async ({ params }) => {
+  const start = Number(params?.cursor ?? 0);
+  const end = service === "memory" ? undefined : start + toolsPerPage;
+  const all = describeTools();
+  return { tools: all.slice(start, end), ...(end < all.length ? { nextCursor: `${end}` } : {}) };
+});
 server.setRequestHandler(CallToolRequestSchema, async ({ params: { name, arguments: args = {} } }) => {
   try {
     const tool = Object.hasOwn(tools, name) ? tools[name] : null;

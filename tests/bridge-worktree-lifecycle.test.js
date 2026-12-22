@@ -8,6 +8,8 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 
 import { handleBridgeRequest, parsePorcelainZ } from "../src/mcp/bridge-core.js";
+import { parseRemoteRepository } from "../src/mcp/git-worktree.js";
+import { startFakeAtlassian } from "./helpers/fake-atlassian.js";
 
 const execFileAsync = promisify(execFile);
 const exodiaRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -19,7 +21,7 @@ async function git(cwd, args) {
 
 async function createWorktreeFixture() {
   const root = await mkdtemp(path.join(os.tmpdir(), "exodia-bridge-worktree-"));
-  const origin = path.join(root, "origin.git");
+  const origin = path.join(root, "acme", "web.git");
   const seed = path.join(root, "seed");
   const worktree = path.join(root, "worktree");
   const registryFile = path.join(root, "registry.toml");
@@ -39,15 +41,15 @@ async function createWorktreeFixture() {
   await git(root, ["clone", origin, worktree]);
   await git(worktree, ["config", "user.email", "exodia@example.invalid"]);
   await git(worktree, ["config", "user.name", "Exodia Test"]);
-  await writeFile(registryFile, "[mcp_servers.llm_bitbucket_mcp]\ncommand = \"node\"\n");
+  await writeFile(registryFile, "[mcp_servers.atlassian]\ncommand = \"node\"\n");
 
   const request = (action, payload) =>
     handleBridgeRequest({
       registryFile,
-      request: { server: "llm_bitbucket_mcp", action, payload }
+      request: { server: "atlassian", action, payload }
     });
 
-  return { root, seed, worktree, request };
+  return { root, seed, origin, worktree, registryFile, request };
 }
 
 test("createBranch fetches and resets the ticket branch onto origin/base", async () => {
@@ -157,4 +159,45 @@ test("parsePorcelainZ keeps both sides of a rename", () => {
     "src/old.js",
     "docs/a b.md"
   ]);
+});
+
+test("a remote is recognised by its last two segments, however it is written", () => {
+  for (const address of [
+    "https://bitbucket.org/Acme/web.git",
+    "https://user:secret@bitbucket.org/acme/web",
+    "git@bitbucket.org:acme/web.git",
+    "ssh://git@bitbucket.org:22/acme/web.git/",
+    "C:\\repos\\acme\\web.git",
+    "/srv/repos/acme/web.git"
+  ]) {
+    assert.equal(parseRemoteRepository(address), "acme/web", address);
+  }
+});
+
+test("pushBranch refuses a remote that is not the configured repository, and a server that cannot open the pull request", async (t) => {
+  const { origin, worktree, registryFile, request } = await createWorktreeFixture();
+  const payload = { workspaceRoot: worktree, branchName: "fix/GEN-9-demo", workspaceId: "acme", repoId: "web" };
+  const pushed = () => git(origin, ["for-each-ref", "--format=%(refname:short)", "refs/heads"]);
+  await git(worktree, ["checkout", "-b", payload.branchName]);
+
+  await assert.rejects(request("pushBranch", { ...payload, repoId: "other" }), /remote "origin" of the worktree is acme\/web, the configured repository is acme\/other/);
+  await git(worktree, ["remote", "set-url", "--push", "origin", "https://user:hidden-word@example.invalid/stranger/web.git"]);
+  await assert.rejects(request("pushBranch", payload), (error) => {
+    assert.match(error.message, /is stranger\/web/, "the push address counts, not the fetch address");
+    assert.doesNotMatch(error.message, /hidden-word/);
+    return true;
+  });
+  await git(worktree, ["remote", "set-url", "--push", "origin", origin]);
+
+  const incomplete = await startFakeAtlassian({}, { schemas: {} });
+  t.after(() => incomplete.close());
+  await writeFile(registryFile, `[mcp_servers.atlassian]\nurl = "${incomplete.url}"\n`);
+  await assert.rejects(request("pushBranch", payload), (error) => error.code === "MCP_CONTRACT_MISMATCH");
+  assert.equal(await pushed(), "main", "nothing was pushed");
+
+  const server = await startFakeAtlassian();
+  t.after(() => server.close());
+  await writeFile(registryFile, `[mcp_servers.atlassian]\nurl = "${server.url}"\n`);
+  assert.deepEqual(await request("pushBranch", payload), { branchName: payload.branchName, pushed: true });
+  assert.deepEqual((await pushed()).split("\n").sort(), [payload.branchName, "main"]);
 });

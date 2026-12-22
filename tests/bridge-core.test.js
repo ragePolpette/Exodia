@@ -22,9 +22,9 @@ args = ["-y", "mcp-remote", "http://127.0.0.1:8765/mcp#fragment"]
 [mcp_servers.local-tool.env]
 LOG_LEVEL = "warn"
 
-[mcp_servers.atlassian-rovo-mcp]
+[mcp_servers.atlassian]
 command = "npx"
-args = ["-y", "mcp-remote@latest", "https://mcp.atlassian.com/v2/mcp"]
+args = ["-y", "mcp-remote@0.19.0", "https://mcp.atlassian.com/v2/mcp?tools=all"]
 startup_timeout_sec = 25.0
 `);
 
@@ -37,7 +37,7 @@ startup_timeout_sec = 25.0
     args: ["-y", "mcp-remote", "http://127.0.0.1:8765/mcp#fragment"],
     env: { LOG_LEVEL: "warn" }
   });
-  assert.equal(registry["atlassian-rovo-mcp"].startup_timeout_sec, 25);
+  assert.equal(registry["atlassian"].startup_timeout_sec, 25);
 });
 
 test("resolveServerDefinition accepts underscore and hyphen aliases", () => {

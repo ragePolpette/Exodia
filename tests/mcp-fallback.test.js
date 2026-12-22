@@ -54,7 +54,7 @@ test("mcp run falls back locally when llm-memory and sql-db are unavailable", as
       bitbucket: {
         kind: "mock",
         mock: { workspaceRoot: workspace },
-        mcp: { server: "llm-bitbucket-mcp" }
+        mcp: { server: "atlassian" }
       }
     },
     execution: {

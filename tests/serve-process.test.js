@@ -34,7 +34,7 @@ async function createService(t, options = {}) {
 
   async function start() {
     const child = spawn(process.execPath, [cli, "serve", "--config", project.configPath], {
-      env: { ...process.env, EXODIA_ADMIN_TOKEN: token },
+      env: { ...process.env, EXODIA_ADMIN_TOKEN: token, ...options.env },
       stdio: ["ignore", "pipe", "pipe"]
     });
     t.after(() => child.kill("SIGKILL"));

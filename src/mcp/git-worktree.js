@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { McpToolError } from "./tool-call.js";
 
 const execFileAsync = promisify(execFile);
 const exodiaRepositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -16,7 +17,7 @@ async function runGit(workspaceRoot, args, { raw = false } = {}) {
   return raw ? stdout : stdout.trim();
 }
 
-function requireWorkspaceRoot(payload, action) {
+export function requireWorkspaceRoot(payload, action) {
   const workspaceRoot = `${payload.workspaceRoot ?? ""}`.trim();
   if (!workspaceRoot) {
     throw new Error(
@@ -55,6 +56,26 @@ async function assertCleanWorktree(workspaceRoot) {
   if (status) {
     throw new Error(
       `Ticket worktree ${workspaceRoot} has uncommitted changes; aborting before touching it`
+    );
+  }
+}
+
+/** The last two segments of a remote: <workspace>/<repository> in https, ssh and local addresses alike. */
+export function parseRemoteRepository(address) {
+  const segments = `${address ?? ""}`.trim().replace(/[?#].*$/, "").split(/[\\/:]+/).filter(Boolean);
+  return segments.slice(-2).join("/").replace(/\.git$/i, "").toLowerCase();
+}
+
+/** The pull request is opened in the configured repository: the branch must not be pushed to another one. */
+export async function assertRemoteRepository(workspaceRoot, { workspaceId, repoId }) {
+  const configured = `${workspaceId}/${repoId}`;
+  const addresses = await runGit(workspaceRoot, ["remote", "get-url", "--push", "--all", "origin"]);
+  // Only the two segments are named: the address itself may carry credentials.
+  const other = addresses.split(/\r?\n/).map(parseRemoteRepository).find((name) => name !== configured.toLowerCase());
+  if (other !== undefined) {
+    throw new McpToolError(
+      "remote_mismatch",
+      `refusing to push: the remote "origin" of the worktree is ${other || "not readable"}, the configured repository is ${configured} (adapters.bitbucket.mcp.workspaceId and repoId)`
     );
   }
 }

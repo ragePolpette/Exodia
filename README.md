@@ -31,7 +31,7 @@ The strongest workflow feature is the human-in-the-loop resume loop. When confid
 - Jira-style ticket intake through mock or MCP adapters
 - target routing by project key, scope aliases, and configured repository rules
 - provider-agnostic agent runtime with structured contracts for analysis, audit, implementation, and implementation verification
-- MCP-ready integrations for Jira, context retrieval, memory, SQL diagnostics, and Bitbucket
+- MCP integrations for Jira and Bitbucket (the official Atlassian server), memory, and SQL diagnostics
 - controlled execution with allowlisted repositories, base branches, commands, and trust levels
 - target worktree hygiene before branch creation
 - skip memory for tickets that were already rejected or require human review
@@ -288,6 +288,39 @@ Recommended local wiring:
 - optional `env.EXODIA_CODEX_LOCAL_PROVIDER = "ollama"` or `"lmstudio"`
 
 For direct API runs, switch the untracked config to the desired provider and set credentials outside repository files.
+
+### Jira and Bitbucket
+
+Both adapters use one server, the official Atlassian MCP server version 2. Copy the entry `atlassian` from `config/codex.mcp.reference.toml` to your own registry and configure the adapters:
+
+```json
+"adapters": {
+  "jira": { "kind": "mcp", "mcp": { "server": "atlassian", "cloudId": "your-site.atlassian.net", "jql": "project = CORE" } },
+  "bitbucket": { "kind": "mcp", "mcp": { "server": "atlassian", "workspaceId": "your-workspace", "repoId": "your-repository", "workspaceRoot": "../target-worktree" } }
+}
+```
+
+`workspaceId` and `repoId` are the two parts of `bitbucket.org/<workspaceId>/<repoId>`. The push address of `origin` in the worktree must end with the same two parts, otherwise Exodia refuses to push.
+
+**State of this integration.** Exodia was tested against a stand-in server, never against the real service. The names of the tools come from Atlassian's documentation. Some argument names and the form of the Bitbucket answers do not, because Atlassian does not publish them. Start with `node src/cli.js doctor`: it compares the tools your account sees with what Exodia sends, without calling any of them. An answer in a form Exodia does not know is an error that names the fields received, never an empty list.
+
+Sign in with one of these:
+
+1. **Email address and API token** (recommended, and the way to go when the dashboard starts Exodia). The registry entry names two variables, `ATLASSIAN_EMAIL` and `ATLASSIAN_API_TOKEN`; the dashboard sets them from its vault. Both names must be in `mcpBridge.envPassthrough`, as in the examples. An administrator of your Atlassian organization must allow API tokens for the server. The key of a service account works too: use `bearer_token_env_var = "ATLASSIAN_SERVICE_ACCOUNT_KEY"` instead of the two lines, and add that name to `envPassthrough`.
+2. **Browser**, for command line use without the dashboard. Use the commented `mcp-remote` entry and sign in once in a terminal with the command shown there. `mcp-remote` stores the sign-in in your home directory and renews it. Exodia never opens a browser on its own.
+
+For Bitbucket, the workspace must be linked to an Atlassian organization, and its administrator must enable the permission groups `read_bitbucket` and `write_bitbucket`. If `doctor` finds the Jira tools but not the Bitbucket ones while you use a token, try the browser: the documentation says a token is enough, but one user has reported that it was not.
+
+When the sign-in is missing or expired, the cycle ends with `MCP_SIGN_IN_REQUIRED`, no ticket is marked as failed, and the next cycle tries again.
+
+What to know about reviews and builds:
+
+- `followUp.allowedReviewers` takes Atlassian account ids (or uuids), not names. The default is `interaction.allowedResponders`, so put account ids there.
+- Answers to a review comment are posted in its thread.
+- Exodia never merges, approves, or declines a pull request.
+- Only Bitbucket Pipelines of the current commit are read. The server has no tool for the results of an external CI such as Jenkins: they are reported as `UNKNOWN` and start no work. Write a review comment to have such a failure fixed.
+
+Coming from an older configuration: set `server` to `atlassian` in both adapters, replace `repository`, `repositoryId`, and `project` of the Bitbucket adapter with `workspaceId` and `repoId`, and merge the two old entries of `mcpBridge.allowedActionsByServer` into one named `atlassian`. Exodia refuses to start until this is done.
 
 ### MCP Bridge Environment and Retries
 

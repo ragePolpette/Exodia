@@ -26,9 +26,12 @@ test("the admin interface binds to loopback only", () => {
 test("reviewers default to the allowed responders, and nobody means nobody", () => {
   assert.deepEqual(normalizeFollowUpConfig({}, { allowedResponders: ["Ann"] }).allowedReviewers, ["ann"]);
   assert.deepEqual(normalizeFollowUpConfig({ allowedReviewers: [] }, { allowedResponders: ["Ann"] }).allowedReviewers, []);
-  const comments = [{ id: 1, author: "Ann", text: "Please change this" }];
+  const comments = [{ id: 1, author: "Ann", authorIds: ["712020:ANN", "{0000-ann}"], text: "Please change this" }];
   assert.equal(selectFeedback({ comments, followUp: createFollowUpState(), allowedReviewers: [] }).actionable, false);
-  assert.equal(selectFeedback({ comments, followUp: createFollowUpState(), allowedReviewers: ["ann"] }).actionable, true);
+  const isWork = (allowedReviewers) => selectFeedback({ comments, followUp: createFollowUpState(), allowedReviewers }).actionable;
+  assert.equal(isWork(["712020:ann"]), true, "account id");
+  assert.equal(isWork(["0000-ann"]), true, "uuid, with or without braces");
+  assert.equal(isWork(["ann"]), false, "a display name authorizes nobody");
 });
 
 test("only the latest result of each build counts", () => {

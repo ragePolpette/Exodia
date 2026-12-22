@@ -12,7 +12,8 @@
         "ticketSource": "config.mockTickets"
       },
       "mcp": {
-        "server": "atlassian-rovo-mcp",
+        "server": "atlassian",
+       "cloudId": "your-site.atlassian.net",
         "cloudId": "your-site.atlassian.net",
         "jql": "project = YOUR_PROJECT AND statusCategory != Done ORDER BY created DESC",
         "filterId": "",
@@ -77,9 +78,9 @@
         "workspaceRoot": "C:\\path\\to\\your\\workspace"
       },
       "mcp": {
-        "server": "llm-bitbucket-mcp",
-        "repository": "your-repository",
-        "project": "YOUR_PROJECT",
+        "server": "atlassian",
+        "workspaceId": "your-workspace",
+        "repoId": "your-repository",
         "workspaceRoot": "C:\\path\\to\\your\\workspace",
         "operations": {
           "findOpenPullRequest": {
@@ -156,6 +157,8 @@
   },
   "mcpBridge": {
     "mode": "external",
+    "timeoutMs": 90000,
+    "envPassthrough": ["ATLASSIAN_EMAIL", "ATLASSIAN_API_TOKEN"],
     "fixtureFile": "",
     "fixtures": {},
     "command": "node",

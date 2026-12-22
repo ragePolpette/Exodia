@@ -1,4 +1,5 @@
 import { AgentRuntimeInvocationError, buildRuntimeDiagnostics } from "./runtime-diagnostics.js";
+import { isServerUnavailableCode } from "../mcp/unavailable.js";
 
 export const runBudgetExhaustedCode = "AGENT_RUNTIME_RUN_BUDGET_EXHAUSTED";
 export const runCancelledCode = "AGENT_RUNTIME_RUN_CANCELLED";
@@ -44,8 +45,16 @@ export function isRunStoppedError(error) {
   return error?.code === runBudgetExhaustedCode || error?.code === runCancelledCode;
 }
 
-/** Status of the ticket whose work a stopped run left undone. */
+/** The run stopped, or a server it needs is gone: neither says anything about the ticket. */
+export function isDeferredError(error) {
+  return isRunStoppedError(error) || isServerUnavailableCode(error?.code);
+}
+
+/** Status of the ticket whose work was left undone. */
 export function deferredStatusOf(error) {
+  if (isServerUnavailableCode(error?.code)) {
+    return "deferred_unavailable";
+  }
   return error?.code === runCancelledCode ? "interrupted" : "deferred_budget";
 }
 

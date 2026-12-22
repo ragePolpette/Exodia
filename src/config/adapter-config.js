@@ -81,3 +81,71 @@ export function normalizeSqlDbMcpConfig(config = {}) {
       : { fallbackToMockOnError: config.fallbackToMockOnError })
   };
 }
+
+const replacedAtlassianServers = new Set(["llm-bitbucket-mcp", "atlassian-rovo-mcp"]);
+const replacedBitbucketSettings = ["repository", "repositoryId", "project"];
+const repositorySegmentPattern = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
+const atlassianMigration =
+  'Jira and Bitbucket now share the official Atlassian MCP server: set the server of both adapters to "atlassian", add the "atlassian" entry of config/codex.mcp.reference.toml to your registry';
+
+function isReplacedServer(name) {
+  return replacedAtlassianServers.has(text(name).toLowerCase().replace(/_/g, "-"));
+}
+
+/** What a config written for the servers used before still contains, or an empty list. */
+function findReplacedSettings({ jira, bitbucket }, mcpBridge) {
+  return [
+    ...(jira.kind === "mcp" && isReplacedServer(jira.mcp?.server) ? [`adapters.jira.mcp.server=${jira.mcp.server}`] : []),
+    ...(bitbucket.kind === "mcp"
+      ? [
+          ...(isReplacedServer(bitbucket.mcp?.server) ? [`adapters.bitbucket.mcp.server=${bitbucket.mcp.server}`] : []),
+          ...replacedBitbucketSettings
+            .filter((name) => text(bitbucket.mcp?.[name]))
+            .map((name) => `adapters.bitbucket.mcp.${name}`)
+        ]
+      : []),
+    // An allowlist under a name nobody uses any more would allow everything.
+    ...(jira.kind === "mcp" || bitbucket.kind === "mcp"
+      ? Object.keys(mcpBridge?.allowedActionsByServer ?? {})
+          .filter(isReplacedServer)
+          .map((name) => `mcpBridge.allowedActionsByServer.${name}`)
+      : [])
+  ];
+}
+
+function assertRepositorySegment(name, value) {
+  if (!repositorySegmentPattern.test(value)) {
+    throw new Error(
+      `adapters.bitbucket.mcp.${name} ${value ? `"${value}" is not valid` : "is missing"}: use the two parts of bitbucket.org/<workspaceId>/<repoId>`
+    );
+  }
+}
+
+/** Jira and Bitbucket, which are served by one MCP server. */
+export function normalizeAtlassianConfig({ jira, bitbucket }, mcpBridge) {
+  const replaced = findReplacedSettings({ jira, bitbucket }, mcpBridge);
+  if (replaced.length > 0) {
+    throw new Error(
+      [
+        `The configuration was written for MCP servers Exodia no longer uses (${replaced.join(", ")}).`,
+        `${atlassianMigration},`,
+        "replace repository, repositoryId and project with adapters.bitbucket.mcp.workspaceId and repoId,",
+        'and move the entries of mcpBridge.allowedActionsByServer to one list named "atlassian".'
+      ].join(" ")
+    );
+  }
+
+  const bitbucketMcp = {
+    ...bitbucket.mcp,
+    workspaceId: text(bitbucket.mcp?.workspaceId),
+    repoId: text(bitbucket.mcp?.repoId)
+  };
+  if (mcpBridge?.mode === "external" && bitbucket.kind === "mcp") {
+    assertRepositorySegment("workspaceId", bitbucketMcp.workspaceId);
+    assertRepositorySegment("repoId", bitbucketMcp.repoId);
+  }
+  if (mcpBridge?.mode === "external" && jira.kind === "mcp" && !text(jira.mcp?.cloudId)) {
+    throw new Error("adapters.jira.mcp.cloudId is missing: name the site to work on, e.g. your-site.atlassian.net");
+  }
+  return { jira, bitbucket: { ...bitbucket, mcp: bitbucketMcp } };
+}

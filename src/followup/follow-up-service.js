@@ -1,9 +1,8 @@
-import { isRunStoppedError } from "../agent-runtime/runtime-usage-ledger.js";
-import { isAuthorizedResponder } from "../interaction/interaction-contracts.js";
+import { isRunStoppedError, isDeferredError } from "../agent-runtime/runtime-usage-ledger.js";
 import { buildOutcomeInsight } from "../memory/semantic-insights.js";
 import { createFollowUpState } from "../orchestration/work-item-store.js";
 import { redactText } from "../security/redaction.js";
-import { replyPrefix, selectFeedback } from "./pull-request-feedback.js";
+import { isAuthorizedReviewer, replyPrefix, selectFeedback } from "./pull-request-feedback.js";
 import { PullRequestRound } from "./pull-request-round.js";
 
 const maxHandledIds = 500;
@@ -95,6 +94,10 @@ export class PullRequestFollowUpService {
         }
         result.unreadable += 1;
         this.logger.warn("Pull request could not be followed", { ticketKey: item.ticketKey, error: error.message });
+        if (isDeferredError(error)) {
+          // The others would run into the same: they are all looked at again in the next cycle.
+          break;
+        }
       }
     }
     return result;
@@ -113,10 +116,9 @@ export class PullRequestFollowUpService {
       throw new Error(`unexpected pull request state "${pullRequest.state}"`);
     }
 
-    const [comments, statuses] = await Promise.all([
-      this.bitbucketAdapter.listPullRequestComments(item.pullRequestId),
-      this.bitbucketAdapter.listPullRequestStatuses(item.pullRequestId)
-    ]);
+    // One after the other: two connections at once could both try to renew the same sign-in.
+    const comments = await this.bitbucketAdapter.listPullRequestComments(item.pullRequestId);
+    const statuses = await this.bitbucketAdapter.listPullRequestStatuses(item.pullRequestId);
     const feedback = selectFeedback({
       comments,
       statuses,
@@ -260,7 +262,6 @@ export class PullRequestFollowUpService {
         );
         replyIds.push(reply.commentId);
       } catch (error) {
-        // reply_to_pull_request_comment is off by default on the server.
         this.logger.warn("Review comment could not be answered", { ticketKey: item.ticketKey, error: error.message });
         break;
       }
@@ -337,7 +338,7 @@ export class PullRequestFollowUpService {
       const comments = await this.bitbucketAdapter.listPullRequestComments(pullRequestId);
       return (
         comments
-          .filter((comment) => isAuthorizedResponder({ author: comment.author }, this.config.followUp.allowedReviewers))
+          .filter((comment) => isAuthorizedReviewer(comment, this.config.followUp.allowedReviewers))
           .filter((comment) => !comment.text.trimStart().startsWith(replyPrefix))
           .at(-1)?.text ?? ""
       ).slice(0, 500);

@@ -1,5 +1,5 @@
 import { isRuntimeUnavailableCode } from "../agent-runtime/runtime-diagnostics.js";
-import { isRunStoppedError } from "../agent-runtime/runtime-usage-ledger.js";
+import { isDeferredError } from "../agent-runtime/runtime-usage-ledger.js";
 import { buildWorktreeKey } from "../memory/worktree-claim.js";
 import { redactText } from "../security/redaction.js";
 import { buildReviewFeedback } from "./pull-request-feedback.js";
@@ -76,7 +76,7 @@ export class PullRequestRound {
       pushed = result.status === "updated";
       return result;
     } catch (error) {
-      if (isRunStoppedError(error)) {
+      if (isDeferredError(error)) {
         return outcome("deferred", error.message, { reasonCode: error.code });
       }
       this.logger.error("Pull request follow-up failed", { ticketKey: ticket.key, error: error.message });
@@ -115,7 +115,7 @@ export class PullRequestRound {
         .slice(0, maxFailedSteps)
         .map((step) => ({ step: step.step, log: redactText(step.log, this.config.security?.redaction) }));
     } catch (error) {
-      if (isRunStoppedError(error)) {
+      if (isDeferredError(error)) {
         throw error;
       }
       this.logger.warn("Build output is not available, continuing with the build status", { error: error.message });

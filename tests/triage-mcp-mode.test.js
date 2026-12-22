@@ -52,7 +52,7 @@ test("triage works in mcp mode through the configured bridge client", async () =
           workspaceRoot: ""
         },
         mcp: {
-          server: "llm-bitbucket-mcp"
+          server: "atlassian"
         }
       }
     },
@@ -162,7 +162,7 @@ test("triage mcp mode supports Jira filter-based lookup through bridge translati
           workspaceRoot: ""
         },
         mcp: {
-          server: "llm-bitbucket-mcp"
+          server: "atlassian"
         }
       }
     },

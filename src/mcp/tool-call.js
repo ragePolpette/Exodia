@@ -1,10 +1,13 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { ListToolsResultSchema } from "@modelcontextprotocol/sdk/types.js";
 
 const defaultStartupTimeoutMs = 20000;
 const defaultToolTimeoutMs = 60000;
 const sessionCloseTimeoutMs = 2000;
+const maxToolPages = 100;
+const maxKeptOutput = 20000;
 
 export class McpToolError extends Error {
   constructor(code, message, { toolName = "", details } = {}) {
@@ -76,20 +79,41 @@ export function assertToolSuccess(toolName, result) {
   return result;
 }
 
-function resolveBearerHeaders(serverDefinition, processEnv) {
-  const variableName = `${serverDefinition.bearer_token_env_var ?? ""}`.trim();
-  if (!variableName) {
-    return {};
-  }
+const credentialKeys = ["bearer_token_env_var", "basic_user_env_var", "basic_token_env_var"];
 
-  const token = `${processEnv[variableName] ?? ""}`.trim();
-  if (!token) {
+/** Names of the variables that hold the credentials of a registry entry. */
+export function listCredentialVariables(serverDefinition = {}) {
+  return credentialKeys.map((key) => `${serverDefinition[key] ?? ""}`.trim()).filter(Boolean);
+}
+
+function readCredential(serverDefinition, key, label, processEnv) {
+  const variableName = `${serverDefinition[key] ?? ""}`.trim();
+  const value = `${processEnv[variableName] ?? ""}`.trim();
+  if (!value) {
     throw new Error(
-      `MCP server requires the bearer token variable ${variableName}, which is not set for the bridge; set it and list it in mcpBridge.envPassthrough`
+      `MCP server requires the ${label} variable ${variableName || `named by ${key}`}, which is not set for the bridge; set it and list it in mcpBridge.envPassthrough`
     );
   }
+  return value;
+}
 
-  return { Authorization: `Bearer ${token}` };
+function resolveAuthorizationHeaders(serverDefinition, url, processEnv) {
+  const basic = serverDefinition.basic_user_env_var || serverDefinition.basic_token_env_var;
+  if (!basic) {
+    return serverDefinition.bearer_token_env_var
+      ? { Authorization: `Bearer ${readCredential(serverDefinition, "bearer_token_env_var", "bearer token", processEnv)}` }
+      : {};
+  }
+
+  if (serverDefinition.bearer_token_env_var) {
+    throw new Error("MCP server registry entry names both a bearer token and basic credentials: keep one");
+  }
+  if (url.protocol !== "https:" && !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) {
+    throw new Error("MCP server registry entry would send basic credentials without encryption: use an https url");
+  }
+  const user = readCredential(serverDefinition, "basic_user_env_var", "user name", processEnv);
+  const token = readCredential(serverDefinition, "basic_token_env_var", "token", processEnv);
+  return { Authorization: `Basic ${Buffer.from(`${user}:${token}`, "utf8").toString("base64")}` };
 }
 
 export function createTransport(serverDefinition, { processEnv = process.env } = {}) {
@@ -100,7 +124,7 @@ export function createTransport(serverDefinition, { processEnv = process.env } =
     }
 
     return new StreamableHTTPClientTransport(url, {
-      requestInit: { headers: resolveBearerHeaders(serverDefinition, processEnv) }
+      requestInit: { headers: resolveAuthorizationHeaders(serverDefinition, url, processEnv) }
     });
   }
 
@@ -130,6 +154,12 @@ function withTimeout(promise, timeoutMs, message) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(handle));
 }
 
+function delay(ms) {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
 async function closeTransport(transport) {
   // Streamable HTTP servers keep a bounded number of sessions: end ours explicitly.
   if (transport.sessionId && transport.terminateSession) {
@@ -142,15 +172,37 @@ async function closeTransport(transport) {
 /**
  * A connection opened on the first tool call and shared by the calls of one bridge request.
  * callTool() throws McpToolError when the tool reports a failure. The owner must close().
+ *
+ * `watchOutput` sees what a local server writes to its error output; the error it returns ends
+ * every pending request at once.
  */
-export function createToolSession(serverDefinition, options = {}) {
+export function createToolSession(serverDefinition, { watchOutput = null, ...options } = {}) {
   const startupTimeoutMs = secondsToMs(serverDefinition.startup_timeout_sec, defaultStartupTimeoutMs);
   const toolTimeoutMs = secondsToMs(serverDefinition.tool_timeout_sec, defaultToolTimeoutMs);
   let transport = null;
   let connection = null;
+  let giveUp = () => {};
+  const givenUp = new Promise((_resolve, reject) => {
+    giveUp = reject;
+  });
+  givenUp.catch(() => {});
+
+  function watch(stream) {
+    let output = "";
+    stream?.on("data", (chunk) => {
+      output = `${output}${chunk}`.slice(-maxKeptOutput);
+      const error = watchOutput(output);
+      if (error) {
+        giveUp(error);
+      }
+    });
+  }
 
   async function connect() {
     transport = createTransport(serverDefinition, options);
+    if (watchOutput) {
+      watch(transport.stderr);
+    }
     const client = new Client({ name: "exodia-mcp-bridge", version: "0.1.0" });
     await withTimeout(
       client.connect(transport, { timeout: startupTimeoutMs }),
@@ -160,14 +212,42 @@ export function createToolSession(serverDefinition, options = {}) {
     return client;
   }
 
+  async function getClient() {
+    connection ??= connect();
+    // A process that asks for a sign-in ends right after saying so: let what it said win.
+    return Promise.race([givenUp, connection.catch((error) => delay(watchOutput ? 50 : 0).then(() => { throw error; }))]);
+  }
+
+  const listed = { tools: new Map(), cursor: undefined, complete: false };
+
   return {
     async callTool(toolName, args = {}) {
-      connection ??= connect();
-      const client = await connection;
-      const result = await client.callTool({ name: toolName, arguments: args }, undefined, {
-        timeout: toolTimeoutMs
-      });
+      const client = await getClient();
+      const result = await Promise.race([
+        givenUp,
+        client.callTool({ name: toolName, arguments: args }, undefined, { timeout: toolTimeoutMs })
+      ]);
       return assertToolSuccess(toolName, result);
+    },
+    /** The tools the server declares, by name. Reads page after page until `names` are all there. */
+    async findTools(names) {
+      const client = await getClient();
+      for (let page = 0; !listed.complete && !names.every((name) => listed.tools.has(name)); page += 1) {
+        const { cursor } = listed;
+        if (page >= maxToolPages) {
+          throw new Error(`the list of tools has more than ${maxToolPages} pages`);
+        }
+        const result = await Promise.race([
+          givenUp,
+          client.request({ method: "tools/list", params: cursor ? { cursor } : {} }, ListToolsResultSchema, {
+            timeout: startupTimeoutMs
+          })
+        ]);
+        result.tools.forEach((tool) => listed.tools.set(tool.name, tool));
+        listed.cursor = result.nextCursor;
+        listed.complete = !result.nextCursor || result.nextCursor === cursor;
+      }
+      return listed.tools;
     },
     async close() {
       if (transport) {

@@ -7,7 +7,7 @@ import { buildWorktreeKey, WorktreeClaims } from "../memory/worktree-claim.js";
 import { VerificationService } from "../verification/verification-service.js";
 import { AgentPromptContextBuilder } from "../agent-runtime/agent-prompt-context.js";
 import { isDeferredStatus } from "../contracts/harness-contracts.js";
-import { createRunCancelledError, deferredStatusOf, isRunStoppedError } from "../agent-runtime/runtime-usage-ledger.js";
+import { createRunCancelledError, deferredStatusOf, isDeferredError, isRunStoppedError } from "../agent-runtime/runtime-usage-ledger.js";
 import { buildChangeNames } from "../execution/change-names.js";
 import { redactText } from "../security/redaction.js";
 
@@ -718,7 +718,7 @@ export class ExecutionAgent {
         productTarget: item.decision?.product_target ?? item.ticket.productTarget ?? "unknown",
         repoTarget: item.decision?.repo_target ?? item.ticket.repoTarget ?? "UNKNOWN"
       };
-      if (isRunStoppedError(error)) {
+      if (isDeferredError(error)) {
         return this.deferItem(scopedTicket, state, executionMode, error);
       }
 

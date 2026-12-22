@@ -1,6 +1,6 @@
 import { isDeferredStatus } from "../contracts/harness-contracts.js";
 import { isRuntimeUnavailableCode } from "../agent-runtime/runtime-diagnostics.js";
-import { isRunStoppedError } from "../agent-runtime/runtime-usage-ledger.js";
+import { deferredStatusOf, isDeferredError, isRunStoppedError } from "../agent-runtime/runtime-usage-ledger.js";
 import { trackPullRequests } from "../followup/follow-up-service.js";
 import { describeTicketResult } from "./describe-ticket-result.js";
 import { runHarness } from "./run-harness.js";
@@ -145,6 +145,11 @@ export class TicketIntake {
     for (const ticketKey of this.worked) {
       if (stopped) {
         await this.workItems.update(ticketKey, { status: "interrupted", reason: "Exodia stopped during the work" });
+        continue;
+      }
+
+      if (isDeferredError(error)) {
+        await this.workItems.update(ticketKey, { status: deferredStatusOf(error), reason: error.message });
         continue;
       }
 

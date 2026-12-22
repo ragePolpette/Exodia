@@ -2,7 +2,7 @@ import { LlmMemoryAdapter } from "./llm-memory-adapter.js";
 import { McpLlmMemoryAdapter } from "./llm-memory-mcp-adapter.js";
 import { ResilientLlmMemoryAdapter } from "./resilient-llm-memory-adapter.js";
 
-export function buildGenericAdapters({ config, mcpClient, logger, runId }) {
+export function buildGenericAdapters({ config, mcpClient, logger, runId, silent = false }) {
   return {
     llmMemory: {
       mock: () => new LlmMemoryAdapter(config.adapters.llmMemory.mock),
@@ -18,7 +18,7 @@ export function buildGenericAdapters({ config, mcpClient, logger, runId }) {
           return primaryAdapter;
         }
 
-        return new ResilientLlmMemoryAdapter({ primaryAdapter, logger });
+        return new ResilientLlmMemoryAdapter({ primaryAdapter, logger, dryRun: silent });
       }
     }
   };

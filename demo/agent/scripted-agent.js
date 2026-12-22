@@ -18,6 +18,7 @@ const supportedFlags = [
   "--disable-slash-commands",
   "--tools",
   "--allowedTools",
+  "--disallowedTools",
   "--max-budget-usd",
   "--model",
   "--effort"

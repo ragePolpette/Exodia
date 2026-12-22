@@ -31,7 +31,16 @@ function optionalFields(record) {
   if (record.pr_id !== undefined && record.pr_id !== null && record.pr_id !== "") {
     fields.pr_id = record.pr_id;
   }
+  // Nothing real came of it: a real run starts over (see isDryRunRecord).
+  if (record.dry_run === true) {
+    fields.dry_run = true;
+  }
   return fields;
+}
+
+/** What a dry run remembers about work it only imagined: a mock pull request, a question it did not ask. */
+export function isDryRunRecord(record) {
+  return record.dry_run === true || `${record.pr_url ?? ""}`.startsWith("mock:");
 }
 
 /** Ids of the llm-memory notes written about a ticket: the evidence of a later lesson. */

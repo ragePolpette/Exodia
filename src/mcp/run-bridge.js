@@ -55,7 +55,8 @@ function describeError(error) {
   }
 
   const cause = error?.cause?.code ? ` (${error.cause.code})` : "";
-  return { type: "bridge", code: "", message: `${error?.message ?? error}${cause}` };
+  const code = /^GIT_/.test(error?.code) ? error.code : "";
+  return { type: "bridge", code, message: `${error?.message ?? error}${cause}` };
 }
 
 main().catch((error) => {

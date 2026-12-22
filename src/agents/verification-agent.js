@@ -2,7 +2,7 @@ import { loadPrompt } from "../prompts/load-prompt.js";
 import { VerificationService } from "../verification/verification-service.js";
 import { AgentPromptContextBuilder } from "../agent-runtime/agent-prompt-context.js";
 import { deferredStatusOf, isRunStoppedError } from "../agent-runtime/runtime-usage-ledger.js";
-import { buildChangeNames } from "../execution/change-names.js";
+import { buildChangeNames, toPublishableTicket } from "../execution/change-names.js";
 import { buildTargetPolicy, capAgentConfidence, collectTargetViolations } from "../targeting/target-policy.js";
 
 function unique(values) {
@@ -28,6 +28,7 @@ export class VerificationAgent {
     this.agentRuntime = agentRuntime;
     this.analysisArtifactStore = analysisArtifactStore;
     this.logger = logger;
+    this.redaction = runtimePromptConfig?.security?.redaction;
     this.promptContextBuilder = new AgentPromptContextBuilder(runtimePromptConfig ?? {});
     this.targetPolicy = buildTargetPolicy(runtimePromptConfig ?? {});
     this.service = new VerificationService(verificationConfig);
@@ -110,7 +111,7 @@ export class VerificationAgent {
   }
 
   buildBranchName(ticket) {
-    return this.bitbucketAdapter.planBranch(ticket);
+    return this.bitbucketAdapter.planBranch(toPublishableTicket(ticket, this.redaction));
   }
 
   applyAnalysisToDecision(decision, analysis) {
@@ -386,7 +387,7 @@ export class VerificationAgent {
       const branchName = this.buildBranchName(scopedTicket);
       const payload = {
         branchName,
-        ...buildChangeNames(scopedTicket, codeAnalysis, this.service.config)
+        ...buildChangeNames(scopedTicket, codeAnalysis, this.service.config, this.redaction)
       };
 
       const auditLoop = await this.runAuditLoop(

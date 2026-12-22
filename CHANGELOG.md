@@ -21,16 +21,38 @@ All notable changes to this project are documented in this file.
 - `auth: "subscription"` (default) never forwards `ANTHROPIC_API_KEY`, also when it is listed in `envPassthrough`; `auth: "api-key"` forwards it and fails when it is not set.
 - On Windows the npm `claude.cmd` shim is resolved to its real target and started without a shell. The CLI is looked up only in absolute `PATH` entries, never in the target worktree.
 - Runtime usage (cost, tokens, turns, duration, denied tool calls) is recorded per call and reported by phase and ticket in the run summary, the final report, and the execution report.
-- `agentRuntime.budget.maxUsdPerRun`: when the limit is reached no new runtime call starts, and the remaining tickets end as `deferred_budget`. Deferred tickets are not stored in ticket memory and are evaluated again by the next run. A call that times out is counted at its cap, because the CLI reports no cost for it.
+- `agentRuntime.budget.maxUsdPerRun`: when the limit is reached no new runtime call starts, and the remaining tickets end as `deferred_budget`. Deferred tickets are not stored in ticket memory and are evaluated again later; one that has cost something waits longer each time, and after three paid attempts it goes to a person. A call that times out or is interrupted is counted at its cap (`maxBudgetUsd`), because the CLI reports no cost for it.
 - `doctor` command: checks node, git, the agent runtime (version, flags, sign-in), the target worktree, the real execution policies, and that each configured MCP server (stdio or HTTP) exposes the tools Exodia calls. It makes no paid call unless `--probe` is passed; `--json` prints a machine-readable result; the exit code is 1 on failure.
 - `cycle` command: one unattended cycle, for Task Scheduler or cron. It first works on the pull requests Exodia opened, then takes on new tickets, but only when no review work is left and fewer than `unattended.maxOpenPullRequests` pull requests are open. `unattended.maxTicketsPerCycle` limits the new tickets (default 1). Tickets are chosen before any paid analysis: settled tickets, tickets waiting for a person, and tickets that have just failed cost nothing. A failing ticket is retried after 30 minutes, then after twice as long each time, at most `unattended.maxAttemptsPerTicket` times.
-- Pull request follow-up: a new comment of an authorized reviewer (`followUp.allowedReviewers`, default `interaction.allowedResponders`) or a failed build starts one round of work on the branch of the pull request, with the same gates as a new ticket and a plain push. The comments are answered with the commit. After `followUp.maxRoundsPerPullRequest` rounds, or when no change was produced, the pull request is marked `needs_human`. A merge is stored in `llm-memory` as a lesson, a decline as a note. Exodia never merges, approves, or declines. `llm-bitbucket-mcp` reports only display names, so `allowedReviewers` must contain the names Bitbucket shows. Answers need `reply_to_pull_request_comment`, which that server disables by default.
+- Pull request follow-up: a new comment of an authorized reviewer (`followUp.allowedReviewers`, default `interaction.allowedResponders`) or a failed build starts one round of work on the branch of the pull request, with the same gates as a new ticket and a plain push. The comments are answered with the commit. After `followUp.maxRoundsPerPullRequest` rounds, or when no change was produced, the pull request is marked `needs_human`. A merge is stored in `llm-memory` as a lesson, a decline as a note. Exodia never merges, approves, or declines. `llm-bitbucket-mcp` reports only display names, so `allowedReviewers` must contain the names Bitbucket shows until it reports account ids; `doctor` warns that anybody can take such a name. Answers need `reply_to_pull_request_comment`, which that server disables by default.
 - `serve` command: repeats the cycle every `unattended.intervalMinutes` and offers a loopback HTTP interface (`GET /health`; with the key in `EXODIA_ADMIN_TOKEN`, `GET /admin/status`, `/admin/items`, `/admin/runs` and `POST /admin/pause`, `/admin/resume`, `/admin/cycle`, `/admin/shutdown`). Standard output carries one JSON event per line, without ticket text.
 - Orderly stop: `POST /admin/shutdown`, `SIGINT`, and `SIGTERM` end the running agent with every process it started, reset the ticket worktree, release the claim, the lock, and the port. A push or a pull request already being created is brought to its end. The ticket is reported as `interrupted` and taken up again later. `run`, `triage`, `execute`, and `schedule-run` handle the signals in the same way.
 - Recovery after a kill: the next run takes over the lock of a process that no longer exists, ends the agent processes it left behind, releases its claim, and moves its half-done changes to `git stash`. Changes in a worktree that Exodia did not mark as its own work are never touched.
 
+- `verification.envPassthrough`: names of environment variables the preflight commands need (see Security).
+- `adapters.bitbucket.mcp.runGitHooks`: lets the git hooks of the target worktree run on commit and push. Off by default.
+- `unattended.stateDirectory` holds a new file, `publications.json`: what Exodia committed for each ticket, written before the push.
+
 ### Fixed
 
+- A push without a pull request (the server was down, the process was killed) no longer costs the ticket: the next cycle finishes the publication without a paid call. It used to pay for the work again and fail on a push that was not a fast-forward.
+- A round on a pull request that was killed right after its push is settled by the next cycle, instead of being repeated and handed to a person.
+- A second pull request is no longer opened when the ticket was renamed in the meantime: the published branch name is remembered.
+- Attempts: outages of git, Bitbucket, or the runtime do not count against the ticket and are retried after 30 minutes, then less often. What was paid without a result is limited to three attempts for the run budget and five for outages. New conditions on a ticket give its attempts back once, not in every cycle. A preflight command that ran out of time is a failed attempt and no longer blocks the ticket for good.
+- A follow-up round that was paid for counts for `followUp.maxRoundsPerPullRequest`, also when the run budget or an outage ended it.
+- The worktree is claimed, checked, and put on the current base branch before the first paid call. The analysis used to read the branch of the previous ticket, and a claimed or dirty worktree was found out only after the analysis was paid. A refused ticket is reported as `ticket.blocked` with the reason `worktree_claimed`, or as `ticket.failed`.
+- The worktree is reset after every ticket and round, also after a successful one: files left by a test run blocked every later ticket. It is left on the base branch without a local branch (detached).
+- Commits a person made in the worktree and never pushed are kept under `refs/exodia/backup/`; `git checkout -B` used to drop them from the ticket branch.
+- Recovery: the marker of an interrupted run stays until its changes are really set aside and its claim is really released. A lock file left by a killed git command is removed, after waiting for the command.
+- The run lock is taken over when its pid belongs to a younger process, to the process itself (a restarted container), or when the lock file is empty.
+- `followUp.enabled: false` still notices merged and declined pull requests, which make room for new tickets.
+- An approval question that could not be delivered is asked again. `maxQuestionsPerTicket` no longer suppresses an approval.
+- A request the model API refuses because of its content counts against the ticket; it was taken for an outage and retried without limit.
+- `triage-only`: a ticket the model could not analyze because of an outage is analyzed again.
+- A dry cycle writes no notes and asks no questions, and the first real run forgets what dry runs decided.
+- `serve` obeys a shutdown while it is still starting. `cycle.completed` and `cycle.failed` are sent after the state has changed to idle.
+- The cost of a cycle is stored after every call, so a killed process does not lose it.
+- Titles and commit messages are cut after a sentence or a word, not in the middle of one.
 - `targeting.rules[].target` accepts any name. Records accepted only the three names of the example configuration, so every ticket of any other product failed with "Unsupported product target".
 - The commit message and the pull request title that are published are the ones verification checked. Execution built its own without the length limits, and the server refuses a title of more than 200 characters after the branch has been pushed.
 - After an orderly stop in the middle of a cycle, the next start takes the work up at once instead of waiting for the interval. After a crash the interval still applies.
@@ -50,13 +72,24 @@ All notable changes to this project are documented in this file.
 
 ### Security
 
+- Only the commit Exodia made is published. A commit that appeared during the work blocks the ticket; before the push the bridge checks again that there is one commit, on top of the known start, inside the allowed paths. The commit is pushed by its id.
+- Path policy, diff gate, and sensitive scan run again after the preflight commands, and the commit contains only allowed paths, whatever a test run staged. Renames count as a removal and an addition.
+- Preflight commands get a minimal environment instead of the one of Exodia, which holds its keys. Name what your tests need in `verification.envPassthrough`. Git does not get the keys of Exodia's services either, and does not run the hooks of the target worktree.
+- The diff gate counts the lines of files the repository declares binary, and the implementation verifier sees them.
+- An account id or email address decides who answers whenever the source sends one; a display name is compared only when there is nothing else. The bridge passes on the account ids of pull request comments if the Bitbucket server sends them. `llm-bitbucket-mcp` does not yet: until then anybody who can comment can take the name of a reviewer.
+- A failed build on a commit Exodia did not make starts no work; a reviewer has to ask. The `EXODIA.md` of the target is read from the remote base branch, or from a file git ignores, never from the branch of a pull request.
+- The model may plan fewer implementation rounds than `implementation.maxVerificationLoops`, not more.
+- Branch names, commit messages, pull request titles and descriptions, and questions to people are redacted. The text of the ticket appears in the description as a quotation.
+- The Claude Code agent may not read `.env` files, `.npmrc`, `*.pem`, and `.git/config`, or edit anything below `.git` and `EXODIA.md`. The rules cover its own tools, not the code its test commands run.
+- Git and preflight programs are started by their full path: Windows looks for a bare name in the worktree first.
+- Processes that a finished agent or test run left in the background are ended: on Linux all of them, on macOS and Windows those that can still be traced back.
 - Review comments and build logs are untrusted input: they reach the agents only inside the delimited payload. Comments of people who are not on the list are ignored.
-- The admin interface binds to loopback only, checks the `Host` header, compares the key in constant time, and is off without a key. The key is removed from the environment before any test command of the target repository runs.
+- The admin interface binds to loopback only, checks the `Host` header, compares the key in constant time, and is off without a key. The key is removed from the environment Exodia hands on. On Linux, code that runs as the same user can still read it from `/proc/<pid>/environ` of the Exodia process: run untrusted repositories under a separate user or in a container.
 - Recalled memories are untrusted input: they reach the models only inside the delimited payload, never in the system prompt.
 - A refused memory write is logged by its code only (for example `secret_rejected`).
 - Run recording writes only to an explicit `targetId` that `llm-sql-db-mcp` declares as non-production.
 - `mcpBridge.allowedActionsByServer` applies to both spellings of a server name (`llm-memory` and `llm_memory`); the other spelling used to bypass the allowlist.
-- Interaction answers are accepted only from authors listed in `interaction.allowedResponders` (Jira account id, email, or display name). The list is empty by default, so no human answer or approval is accepted until it is configured.
+- Interaction answers are accepted only from authors listed in `interaction.allowedResponders` (Jira account id or email; a display name where the source sends neither). The list is empty by default, so no human answer or approval is accepted until it is configured.
 - Candidate approvals require an anchored command: `/exodia approve` or `/exodia reject`, or the bare words `approve` and `reject` as the first word of the comment. Informal replies such as `ok`, `go`, `yes`, `no`, and the Italian keywords are no longer accepted.
 - Responses with a missing or unparsable timestamp, or older than the question, are rejected instead of being treated as current.
 - The accepted approver, timestamp, and source are stored in the workflow state (`approval.respondedBy`, `approval.respondedAt`, `approval.responseSource`) and listed in the final report.
@@ -75,7 +108,7 @@ All notable changes to this project are documented in this file.
 - Pull request actions send `repository_id` to `llm-bitbucket-mcp`, so the configured repository is used instead of the server default. The lookup of an open pull request also checks the destination branch.
 - The bridge is split into one module per server under `src/mcp/servers/`.
 - Paths mentioned in tickets are recognized for any stack; the patterns tied to one product are gone.
-- Worktree lifecycle in real execution: the Bitbucket bridge runs `git fetch`, aborts on a dirty worktree, and creates the ticket branch with `git checkout -B <branch> origin/<base>`. Blocked or failed tickets trigger `git reset --hard` and `git clean -fd` on the ticket worktree only; the bridge refuses to operate on the Exodia repository.
+- Worktree lifecycle in real execution: the Bitbucket bridge runs `git fetch`, aborts on a dirty worktree, and creates the ticket branch with `git checkout -B <branch> origin/<base>`. After each ticket `git reset --hard` and `git clean -ffd` run on the ticket worktree only; the bridge refuses to operate on the Exodia repository.
 - Commits stage only the allowlisted paths (`git add -- <paths>`). When no allowlisted change exists the ticket fails and no empty pull request is opened.
 - Execution never falls back to `process.cwd()`: `execution.workspaceRoot` or the Bitbucket adapter `workspaceRoot` is required, and bridge git actions require `payload.workspaceRoot`. A relative `execution.workspaceRoot` is now resolved from the config file directory.
 - Dry-run skips the implementation phase unless the runtime is `mock` or `execution.dryRunImplementation` is `true`.

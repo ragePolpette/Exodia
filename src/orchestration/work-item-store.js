@@ -31,8 +31,9 @@ export function createWorkItem(ticketKey) {
     pullRequestId: null,
     costUsd: 0,
     memoryItems: 0,
-    // Intake retries: `count` failed attempts, not before `retryAt`.
+    // Intake retries: `count` failed attempts, not before `retryAt` (see nextAttempt).
     attempts: { count: 0, retryAt: "" },
+    seenConditions: [],
     // Follow-up of the pull request, null until there is one.
     followUp: null,
     updatedAt: ""

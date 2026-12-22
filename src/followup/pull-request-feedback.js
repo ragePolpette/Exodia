@@ -31,7 +31,7 @@ export function selectFeedback({ comments = [], statuses = [], followUp, allowed
     (comment) =>
       !known.has(`${comment.id}`) &&
       !comment.text.trimStart().startsWith(replyPrefix) &&
-      isAuthorizedResponder({ author: comment.author }, allowedReviewers)
+      isAuthorizedResponder(comment, allowedReviewers)
   );
   const requests = fresh
     .filter((comment) => isFunctionalInteractionResponse(comment.text))

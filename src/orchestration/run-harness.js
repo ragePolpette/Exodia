@@ -2,6 +2,7 @@ import { TriageAgent } from "../agents/triage-agent.js";
 import { VerificationAgent } from "../agents/verification-agent.js";
 import { loadConfig } from "../config/load-config.js";
 import { assertMode, isDeferredStatus } from "../contracts/harness-contracts.js";
+import { WorktreePreparation } from "../execution/worktree-preparation.js";
 import { renderExecutionReport } from "../execution/render-execution-report.js";
 import { resolveApprovalDecision } from "../interaction/interaction-contracts.js";
 import { renderFinalReport } from "../reporting/render-final-report.js";
@@ -186,7 +187,8 @@ export function logDeprecations(config, logger) {
 
 /**
  * One triage and execution run. A caller that already owns a run (the unattended cycle) passes its
- * `context` and `services`; `selectTickets` then decides which of the loaded tickets are taken on.
+ * `context` and `services`; `selectTickets` then decides which of the loaded tickets are taken on,
+ * and `onTicketsRefused` hears about those whose worktree cannot be used: they are left out.
  */
 export async function runHarness({
   configPath = "./config/harness.config.example.json",
@@ -196,7 +198,8 @@ export async function runHarness({
   abortSignal = null,
   context: givenContext,
   services: givenServices,
-  selectTickets
+  selectTickets,
+  onTicketsRefused
 } = {}) {
   const context =
     givenContext ??
@@ -214,6 +217,7 @@ export async function runHarness({
   const auditTrail = [];
   auditTrail.push(createAuditEntry("run", "harness run started", { mode, dryRun }));
   const progress = { workflowStore: null, agentRuntime: null, ticketCount: 0 };
+  let worktree = null;
 
   try {
     assertMode(mode);
@@ -243,8 +247,9 @@ export async function runHarness({
     auditTrail.push(createAuditEntry("bootstrap", "adapters bootstrapped", kinds));
     logger.info("Adapter modes selected", kinds);
 
+    const ticketMapper = new TicketMapper({ targeting: config.targeting });
     const triageAgent = new TriageAgent({
-      ticketMapper: new TicketMapper({ targeting: config.targeting }),
+      ticketMapper,
       ticketMemoryAdapter,
       semanticMemoryAdapter,
       sqlDbAdapter,
@@ -287,18 +292,34 @@ export async function runHarness({
       await recoverInterruptedRun(context, services);
     }
 
+    if (!dryRun) {
+      await ticketMemoryAdapter.forgetDryRuns();
+    }
     const memoryBefore = await ticketMemoryAdapter.listRecords();
     const loadedTickets = await jiraAdapter.listOpenTickets();
     const interactionPreparation = interactionService
       ? await interactionService.prepareTickets(loadedTickets)
       : { tickets: loadedTickets, pending: [], resolved: [] };
-    const tickets = selectTickets
+    let tickets = selectTickets
       ? await selectTickets({
           tickets: interactionPreparation.tickets,
           records: memoryBefore,
           workflowRecords: (await workflowStore?.list()) ?? []
         })
       : interactionPreparation.tickets;
+    // A run a person started keeps every ticket, and says at the end what happened to it.
+    if (!onTicketsRefused) {
+      progress.ticketCount = tickets.length;
+      await workflowStore?.ensureTickets(tickets);
+    }
+    if (tickets.length > 0 && mode === "triage-and-execution") {
+      worktree = new WorktreePreparation({ executionAgent, bitbucketAdapter, ticketMapper, logger });
+      const { ready, refused } = await worktree.open(tickets);
+      if (refused.length > 0 && onTicketsRefused) {
+        await onTicketsRefused(refused);
+        tickets = ready;
+      }
+    }
     if (selectTickets && tickets.length === 0) {
       logger.info("No ticket to take on", { loaded: loadedTickets.length });
       return { idle: true, runId: localRunId, mode, dryRun, ticketCount: 0, triage: [], verification: [], execution: [] };
@@ -388,6 +409,7 @@ export async function runHarness({
           branch_name: "",
           pr_url: "",
           last_outcome: result.runtimeFailure ? "runtime_error" : result.status,
+          ...(interactionService?.hasPlannedQuestion(result.ticketKey) ? { dry_run: true } : {}),
           recheck_conditions: decision.recheck_conditions ?? []
         };
       });
@@ -638,8 +660,7 @@ export async function runHarness({
       }
     });
     throw error;
+  } finally {
+    await worktree?.close();
   }
 }
-
-
-

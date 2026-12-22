@@ -72,6 +72,23 @@ export function normalizeRuntimeDiagnostics(value) {
   return buildRuntimeDiagnostics(value);
 }
 
+const accountPattern = /credit balance|billing|quota|usage limit|rate limit|overloaded/i;
+const requestPattern = /prompt is too long|request too large|invalid_request_error|content filtering/i;
+
+/**
+ * The code of a failed model API call. A request the API refuses because of its content belongs to
+ * the ticket; accounts, limits and outages do not.
+ */
+export function classifyApiFailure(status, message = "", unavailableCode = "AGENT_RUNTIME_API_ERROR") {
+  if (accountPattern.test(message)) {
+    return unavailableCode;
+  }
+  const isRefusal = status
+    ? status >= 400 && status < 500 && ![401, 402, 403, 407, 408, 429].includes(status)
+    : requestPattern.test(message);
+  return isRefusal ? "AGENT_RUNTIME_REQUEST_REJECTED" : unavailableCode;
+}
+
 const unavailableCodes = new Set([
   "AGENT_RUNTIME_NOT_AUTHENTICATED",
   "AGENT_RUNTIME_NOT_FOUND",

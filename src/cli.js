@@ -12,7 +12,8 @@ import { resolveWorkspaceRootForChecks } from "./review/resolve-check-workspace.
 import { resolveScheduleProfile, withRunLock } from "./scheduling/scheduling-service.js";
 import { renderScanReport, scanWorkspace } from "./security/public-hygiene.js";
 import { releaseHeldLocksSync } from "./scheduling/run-lock.js";
-import { serve } from "./serve/serve.js";
+import { killRunningProcessesSync } from "./process/run-process.js";
+import { serve, takeAdminToken } from "./serve/serve.js";
 
 function parseArgs(argv) {
   const [first, ...remaining] = argv;
@@ -184,9 +185,10 @@ function renderCycle(result) {
 /** Ctrl+C and SIGTERM end the work in an orderly way; a second one does not wait any longer. */
 async function runUntilStopped(callback) {
   const controller = new AbortController();
-  for (const signal of ["SIGINT", "SIGTERM"]) {
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
     process.on(signal, () => {
       if (controller.signal.aborted) {
+        killRunningProcessesSync();
         releaseHeldLocksSync();
         process.exit(130);
       }
@@ -224,8 +226,9 @@ async function runCycleCommand(options) {
   }
 }
 
-async function runServeCommand(options) {
+async function runServeCommand(options, token) {
   const exitCode = await serve({
+    token,
     config: await loadConfig(options.configPath),
     dryRunOverride: options.dryRun,
     executionEnabledOverride: options.executionEnabled
@@ -238,6 +241,8 @@ async function runServeCommand(options) {
 }
 
 async function main() {
+  // Before anything else is started: no command but `serve` has a use for the admin key.
+  const token = takeAdminToken();
   const options = parseArgs(process.argv.slice(2));
   if (options.help) {
     console.log(renderHelp());
@@ -325,7 +330,7 @@ async function main() {
   }
 
   if (options.command === "serve") {
-    await runServeCommand(options);
+    await runServeCommand(options, token);
     return;
   }
 

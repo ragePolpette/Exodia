@@ -22,6 +22,13 @@ function roundUsd(value) {
   return Number(value.toFixed(6));
 }
 
+function addSpending(state, costUsd, date = new Date()) {
+  const day = localDay(date);
+  state.spentTotalUsd = roundUsd(state.spentTotalUsd + costUsd);
+  state.spentByDay[day] = roundUsd((state.spentByDay[day] ?? 0) + costUsd);
+  state.spentByDay = Object.fromEntries(Object.entries(state.spentByDay).sort().slice(-maxDays));
+}
+
 /** The day of the machine, not of UTC: "today" is what the person looking at it means. */
 export function localDay(date = new Date()) {
   const pad = (value) => `${value}`.padStart(2, "0");
@@ -60,9 +67,10 @@ export class CycleStore {
     const interrupted = state.runs.filter((entry) => entry.status === "running");
     if (interrupted.length > 0) {
       const endedAt = new Date().toISOString();
-      interrupted.forEach((run) =>
-        Object.assign(run, { status: "interrupted", endedAt, error: "the process ended during the cycle" })
-      );
+      for (const run of interrupted) {
+        Object.assign(run, { status: "interrupted", endedAt, error: "the process ended during the cycle" });
+        addSpending(state, run.costUsd, new Date(run.startedAt));
+      }
       await this.write(state);
     }
   }
@@ -86,6 +94,16 @@ export class CycleStore {
     await this.write(state);
   }
 
+  /** What a running cycle has spent so far. It joins the totals when the cycle ends, however it ends. */
+  async recordCost(id, costUsd) {
+    const state = await this.read();
+    const run = state.runs.find((entry) => entry.id === id);
+    if (run) {
+      run.costUsd = costUsd;
+      await this.write(state);
+    }
+  }
+
   async finish(id, result, { counters = {}, memory = null } = {}) {
     const state = await this.read();
     const run = state.runs.find((entry) => entry.id === id);
@@ -94,10 +112,7 @@ export class CycleStore {
     for (const [name, value] of Object.entries(counters)) {
       state.counters[name] += value;
     }
-    const day = localDay();
-    state.spentTotalUsd = roundUsd(state.spentTotalUsd + run.costUsd);
-    state.spentByDay[day] = roundUsd((state.spentByDay[day] ?? 0) + run.costUsd);
-    state.spentByDay = Object.fromEntries(Object.entries(state.spentByDay).sort().slice(-maxDays));
+    addSpending(state, run.costUsd);
     state.memory = memory ?? state.memory;
     await this.write(state);
     return run;

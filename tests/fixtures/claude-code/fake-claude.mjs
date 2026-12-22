@@ -1,7 +1,7 @@
 // Stand-in for the Claude Code CLI. It reads scenario.json from its own directory and logs every
 // call to calls.jsonl, so tests need neither a shell nor environment variables.
-import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -26,7 +26,7 @@ function main() {
     const flags = [
       "--print", "--output-format <format>", "--json-schema <schema>", "--restricted", "--strict-mcp-config",
       "--permission-prompts <target>", "--no-session-persistence", "--disable-slash-commands", "--tools <tools...>",
-      "--allowedTools, --allowed-tools <tools...>", "--max-budget-usd <amount>", "--model <model>", "--effort <level>",
+      "--allowedTools, --allowed-tools <tools...>", "--disallowedTools, --disallowed-tools <tools...>", "--max-budget-usd <amount>", "--model <model>", "--effort <level>",
       '--permission-mode <mode> (choices: "acceptEdits", "dontAsk", "plan")'
     ];
     console.log(flags.filter((flag) => !(scenario.unsupportedFlags ?? []).some((name) => flag.startsWith(name))).join("\n"));
@@ -55,12 +55,17 @@ function main() {
 
   const response = scenario.responses?.[callIndex] ?? scenario.phases?.[phase] ?? {};
   for (const [file, content] of Object.entries(response.writeFiles ?? {})) {
+    mkdirSync(path.dirname(file), { recursive: true });
     writeFileSync(file, content);
+  }
+  for (const [command, ...commandArgs] of response.commands ?? []) {
+    execFileSync(command, commandArgs, { stdio: "ignore" });
   }
   if (response.grandchildPidFile) {
     // A test command started by the agent: in its own session, deaf to SIGTERM.
     const script = "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);";
     const child = spawn(process.execPath, ["-e", script], { detached: true, stdio: "ignore" });
+    child.unref();
     writeFileSync(response.grandchildPidFile, `${child.pid}`);
   }
   if (response.hangMs) {

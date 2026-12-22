@@ -31,7 +31,7 @@ test("answer commands expose the body without the prefix", () => {
   assert.equal(parseInteractionCommand("plain clarification").command, "");
 });
 
-test("responder authorization matches account id, email or display name and denies by default", () => {
+test("responder authorization matches account id or email, and a display name only when nothing better is known", () => {
   const response = normalizeInteractionResponse(
     {
       text: "/exodia approve",
@@ -45,7 +45,10 @@ test("responder authorization matches account id, email or display name and deni
   assert.equal(isAuthorizedResponder(response, undefined), false);
   assert.equal(isAuthorizedResponder(response, ["557058:abc"]), true);
   assert.equal(isAuthorizedResponder(response, ["lead@example.invalid"]), true);
-  assert.equal(isAuthorizedResponder(response, ["team lead"]), true);
+  assert.equal(isAuthorizedResponder(response, ["team lead"]), false, "anybody can call himself Team Lead");
+  assert.equal(isAuthorizedResponder({ author: "Team Lead" }, ["team lead"]), true, "the source sends no account");
+  assert.equal(isAuthorizedResponder({ author: "lead@example.invalid" }, ["lead@example.invalid"]), false);
+  assert.equal(isAuthorizedResponder({ author: "557058:0a1b2c3d" }, ["557058:0a1b2c3d"]), false);
   assert.equal(isAuthorizedResponder(response, ["someone-else"]), false);
 });
 

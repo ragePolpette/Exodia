@@ -83,7 +83,9 @@ test("changes in a worktree without Exodia's marker are never touched", async (t
   assert.equal(result.pullRequestsOpened, 0);
   assert.equal(await readFile(stray, "utf8"), "my work");
   const item = await project.workItems.get("WEB-1");
-  assert.deepEqual([item.status, item.attempts.count], ["failed", 1]);
+  // Found out before anything was paid, and no fault of the ticket: the attempt does not count.
+  assert.deepEqual([item.status, item.attempts.count, item.costUsd], ["failed", 0, 0]);
+  assert.ok(Date.parse(item.attempts.retryAt) > Date.now());
   assert.match(item.reason, /uncommitted changes/);
 
   // Same for the branch of an open pull request.

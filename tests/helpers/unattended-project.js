@@ -32,6 +32,9 @@ function createBitbucketTools(state) {
       return envelopes.json({ found: Boolean(match), pull_request: match ?? null });
     },
     create_pull_request: (args) => {
+      if (state.pullRequestsDown) {
+        throw new Error("503 upstream");
+      }
       const pullRequest = {
         id: 41 + state.pullRequests.length,
         title: args.title,
@@ -84,6 +87,9 @@ function createMemoryTools(state) {
       return envelopes.memory({ id: `m-${state.lessons.length}`, status: "active" });
     },
     "memory.claim": ({ agent_id: agentId, worktree }) => {
+      if (state.memoryDown) {
+        throw new Error("memory is down");
+      }
       const holder = state.claims.get(worktree) ?? agentId;
       state.claims.set(worktree, holder);
       return envelopes.memory({
@@ -91,8 +97,12 @@ function createMemoryTools(state) {
         claim: { worktree, agent_id: holder, expires_at: "2099-01-01T00:00:00Z" }
       });
     },
-    "memory.release": ({ agent_id: agentId, worktree }) =>
-      envelopes.memory({ released: state.claims.get(worktree) === agentId && state.claims.delete(worktree) })
+    "memory.release": ({ agent_id: agentId, worktree }) => {
+      if (state.memoryDown) {
+        throw new Error("memory is down");
+      }
+      return envelopes.memory({ released: state.claims.get(worktree) === agentId && state.claims.delete(worktree) });
+    }
   };
 }
 
@@ -212,6 +222,14 @@ export async function createUnattendedProject(t, { scenario = {}, tickets, overr
       runCycle({ config: loaded, emit: (event, fields) => events.push({ event, ...fields }), ...options }),
     comment(id, content, author = reviewer) {
       state.comments.push({ id, pullRequestId: 41, author, content, created_on: "2030-01-01T00:00:00Z", parent_id: null });
+    },
+    /** Makes the time until the next attempt pass. */
+    async elapse(key = "WEB-1") {
+      const { attempts } = await this.workItems.get(key);
+      await this.workItems.update(key, { attempts: { ...attempts, retryAt: "" } });
+    },
+    async callsOf(phase) {
+      return (await claude.calls()).filter((call) => call.phase === phase);
     },
     async ticketRecord(key = "WEB-1") {
       return JSON.parse(await readFile(loaded.memory.filePath, "utf8")).find((record) => record.ticket_key === key);

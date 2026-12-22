@@ -148,16 +148,28 @@ export function normalizeAllowedResponders(value) {
   return normalizeStringArray(value).map((entry) => entry.toLowerCase());
 }
 
+const emailPattern = /^[^\s@]+@[^\s@]+$/;
+const accountIdPattern = /^(?:\{?[0-9a-f]{8}-[0-9a-f-]{27,}\}?|\d+:[0-9a-f-]{8,}|[0-9a-f]{20,})$/i;
+
+/** Entries that can only be an email address or an account id, never the name somebody chose for display. */
+export function looksLikeAccount(entry) {
+  return emailPattern.test(entry) || (accountIdPattern.test(entry) && /\d/.test(entry));
+}
+
+/**
+ * Anybody can change the name others see. It is accepted only when the source tells nothing better
+ * about the author, and never for an entry that names an account or an email address.
+ */
 export function isAuthorizedResponder(response = {}, allowedResponders = []) {
   const allowed = normalizeAllowedResponders(allowedResponders);
-  if (allowed.length === 0) {
-    return false;
+  const normalize = (value) => `${value ?? ""}`.trim().toLowerCase();
+  const accounts = [response.authorId, response.authorEmail].map(normalize).filter(Boolean);
+  if (accounts.length > 0) {
+    return accounts.some((identity) => allowed.includes(identity));
   }
 
-  return [response.authorId, response.authorEmail, response.author]
-    .map((value) => `${value ?? ""}`.trim().toLowerCase())
-    .filter(Boolean)
-    .some((identity) => allowed.includes(identity));
+  const name = normalize(response.author);
+  return Boolean(name) && !looksLikeAccount(name) && allowed.includes(name);
 }
 
 export function hasValidResponseTimestamp(response = {}) {

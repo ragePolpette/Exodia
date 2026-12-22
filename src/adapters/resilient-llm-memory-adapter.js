@@ -8,7 +8,8 @@ const pauseAfterOutageMs = 60000;
  * calls pause for a minute, so an unreachable server does not cost one timeout per call.
  */
 export class ResilientLlmMemoryAdapter {
-  constructor({ primaryAdapter, logger, now = Date.now } = {}) {
+  constructor({ primaryAdapter, logger, now = Date.now, dryRun = false } = {}) {
+    this.dryRun = dryRun;
     this.primaryAdapter = primaryAdapter;
     this.logger = logger;
     this.now = now;
@@ -57,6 +58,10 @@ export class ResilientLlmMemoryAdapter {
   }
 
   capture(method, operation, insight) {
+    if (this.dryRun) {
+      this.logger?.info("Dry run: a note would be kept in llm-memory", { operation, ticketKey: insight?.ticketKey ?? "" });
+      return { stored: false, source: "dry-run" };
+    }
     return this.attempt(
       operation,
       { ticketKey: insight?.ticketKey ?? "" },

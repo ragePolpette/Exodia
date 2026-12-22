@@ -68,6 +68,8 @@ function toComment(comment) {
   return {
     id: comment.id,
     author: comment.author ?? "",
+    // Sent by servers that know the account behind the display name.
+    authorId: comment.author_account_id ?? comment.author_id ?? comment.account_id ?? comment.author_uuid ?? "",
     text: comment.content ?? "",
     createdAt: comment.created_on ?? "",
     parentId: comment.parent_id ?? null,

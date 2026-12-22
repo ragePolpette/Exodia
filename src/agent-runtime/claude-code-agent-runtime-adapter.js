@@ -175,17 +175,22 @@ export class ClaudeCodeAgentRuntimeAdapter extends AgentRuntimeAdapter {
     const endedAt = new Date();
     const { result, usage, failure } = interpretClaudeCodeOutcome(outcome, { timeoutMs });
 
-    if (usage || outcome.timedOut) {
+    const interrupted = !usage && Boolean(this.abortSignal?.aborted);
+    if (usage || outcome.timedOut || interrupted) {
       // A killed call reports nothing, so its cap (when there is one) is charged to the run budget.
-      this.recordUsage(
+      await this.recordUsage(
         phase,
         input,
         usage ?? { costUsd: maxBudgetUsd, costEstimated: true, durationMs: endedAt - startedAt }
       );
     }
 
-    if (!usage && this.abortSignal?.aborted) {
-      this.logger?.warn?.("Claude Code call interrupted, its cost is not known", { phase, ticketKey: input?.ticket?.key ?? "" });
+    if (interrupted) {
+      this.logger?.warn?.("Claude Code call interrupted, its cost is counted at the cap of the call", {
+        phase,
+        ticketKey: input?.ticket?.key ?? "",
+        maxBudgetUsd
+      });
     }
 
     if (failure) {

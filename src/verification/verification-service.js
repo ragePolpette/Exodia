@@ -1,18 +1,23 @@
 import { assertAuditVerdict, assertVerificationStatus } from "../contracts/harness-contracts.js";
-import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { promisify } from "node:util";
+import { buildRuntimeProcessEnv } from "../agent-runtime/runtime-process-policy.js";
+import { isInsidePaths, listChangedPaths, normalizeGitPath, runGit } from "../process/run-git.js";
 import { runProcess } from "../process/run-process.js";
 import { scanWorkspace } from "../security/public-hygiene.js";
 import { createRunCancelledError } from "../agent-runtime/runtime-usage-ledger.js";
 import { resolveNodeToolCommand } from "./resolve-node-tool.js";
 
-const execFileAsync = promisify(execFile);
-
 const branchNamePattern = /^[A-Za-z0-9]+(?:[/-][A-Za-z0-9]+)*$/;
 const defaultPreflightTimeoutMs = 300000;
 const defaultPreflightMaxBufferBytes = 10 * 1024 * 1024;
+// What build and test tools commonly need and what holds no secret. The rest has to be named in the config.
+const preflightEnvKeys = [
+  "LANG", "LC_ALL", "TZ", "USER", "LOGNAME", "SHELL", "TERM", "CI",
+  "JAVA_HOME", "DOTNET_ROOT", "DOTNET_CLI_HOME", "ANDROID_HOME", "GOPATH", "GOROOT", "CARGO_HOME", "RUSTUP_HOME", "NVM_DIR",
+  "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData", "CommonProgramFiles", "SystemDrive", "PUBLIC",
+  "OS", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE"
+];
 const defaultDiffGate = {
   maxFiles: 25,
   maxChangedLines: 1000
@@ -23,19 +28,24 @@ function positiveNumber(value, fallback) {
   return Number.isFinite(numeric) && numeric > 0 ? numeric : fallback;
 }
 
-function parseNumstat(stdout) {
-  return `${stdout ?? ""}`
-    .split(/\r?\n/)
+// With -z and without renames every entry is "added<TAB>deleted<TAB>path".
+/** Added and deleted lines per path; both are null for a file git takes for binary. */
+function parseNumstatZ(output) {
+  return output
+    .split("\0")
     .filter(Boolean)
-    .map((line) => {
-      const [added, deleted, ...rest] = line.split("\t");
-      return {
-        path: normalizePath(rest.join("\t")),
-        added: Number(added) || 0,
-        deleted: Number(deleted) || 0,
-        binary: added === "-" || deleted === "-"
-      };
+    .map((entry) => {
+      const [added, deleted, ...rest] = entry.split("\t");
+      const count = (value) => (value === "-" ? null : Number(value) || 0);
+      return { path: normalizeGitPath(rest.join("\t")), added: count(added), deleted: count(deleted) };
     });
+}
+
+/** Lines of the patch of one file, without its header. */
+function countPatchLines(patch) {
+  const lines = patch.slice(patch.indexOf("\n@@")).split("\n");
+  const count = (sign) => lines.filter((line) => line.startsWith(sign)).length;
+  return { added: count("+"), deleted: count("-") };
 }
 
 function countLines(content) {
@@ -45,14 +55,6 @@ function countLines(content) {
 
   const lines = content.split(/\r?\n/);
   return lines.at(-1) === "" ? lines.length - 1 : lines.length;
-}
-
-function normalizePath(value) {
-  return `${value ?? ""}`
-    .trim()
-    .replace(/\\/g, "/")
-    .replace(/^\.\//, "")
-    .replace(/\/+/g, "/");
 }
 
 function isAllowedCommand(command, args, allowedPrefixes) {
@@ -66,23 +68,6 @@ function isAllowedCommand(command, args, allowedPrefixes) {
     prefix.length > 0 &&
     prefix.every((segment, index) => sequence[index] === segment)
   );
-}
-
-function parseGitStatusPaths(stdout) {
-  return `${stdout ?? ""}`
-    .split(/\r?\n/)
-    .map((line) => line.trimEnd())
-    .filter(Boolean)
-    .map((line) => line.slice(3).trim())
-    .map((entry) => {
-      if (entry.includes(" -> ")) {
-        return entry.split(" -> ").at(-1);
-      }
-
-      return entry;
-    })
-    .map((entry) => normalizePath(entry))
-    .filter(Boolean);
 }
 
 function normalizeStatus(status) {
@@ -125,6 +110,7 @@ export class VerificationService {
       allowedPathPrefixesByRepo: config.allowedPathPrefixesByRepo ?? {},
       preflightCommands: config.preflightCommands ?? [],
       allowedCommandPrefixes: config.allowedCommandPrefixes ?? [],
+      envPassthrough: Array.isArray(config.envPassthrough) ? config.envPassthrough : [],
       preflightTimeoutMs: positiveNumber(config.preflightTimeoutMs, defaultPreflightTimeoutMs),
       preflightMaxBufferBytes: positiveNumber(config.preflightMaxBufferBytes, defaultPreflightMaxBufferBytes),
       diffGate: {
@@ -279,27 +265,42 @@ export class VerificationService {
   resolveAllowedPathPrefixes(repoTarget) {
     const entries = this.config.allowedPathPrefixesByRepo ?? {};
     const explicit = entries[repoTarget] ?? entries.default ?? [];
-    return explicit.map((value) => normalizePath(value)).filter(Boolean);
+    return explicit.map((value) => normalizeGitPath(`${value ?? ""}`.trim()).replace(/\/+$/, "")).filter(Boolean);
   }
 
   async collectChangedPaths(workspaceRoot) {
     try {
-      const { stdout } = await execFileAsync(
-        "git",
-        ["status", "--porcelain", "--untracked-files=all"],
-        {
-          cwd: workspaceRoot,
-          windowsHide: true
-        }
-      );
-
-      return parseGitStatusPaths(stdout);
+      return await listChangedPaths(workspaceRoot);
     } catch (error) {
       throw new Error(
         `verification path policy requires a readable git workspace at ${workspaceRoot}: ${error.message}`,
         { cause: error }
       );
     }
+  }
+
+  /**
+   * Every check compares with HEAD, so a commit made by the agent or by a test would escape them
+   * all. The branch must still be where Exodia started from.
+   */
+  async enforceStartingPoint({ item, workspaceRoot, payload }) {
+    if (!payload.startSha) {
+      return null;
+    }
+
+    const [head, branchName] = await Promise.all([
+      runGit(workspaceRoot, ["rev-parse", "HEAD"]),
+      runGit(workspaceRoot, ["rev-parse", "--abbrev-ref", "HEAD"])
+    ]);
+    if (head === payload.startSha && branchName === payload.branchName) {
+      return null;
+    }
+    return this.buildResult(
+      item,
+      "blocked",
+      `the branch moved during the work: commits Exodia did not make are never published (expected ${payload.branchName} at ${payload.startSha.slice(0, 12)}, found ${branchName} at ${head.slice(0, 12)})`,
+      payload
+    );
   }
 
   async enforcePathPolicy({ item, workspaceRoot, payload, executionMode = "" }) {
@@ -325,9 +326,7 @@ export class VerificationService {
       throw error;
     }
 
-    const disallowedPaths = changedPaths.filter(
-      (entry) => !allowedPrefixes.some((prefix) => entry === prefix || entry.startsWith(`${prefix}/`))
-    );
+    const disallowedPaths = changedPaths.filter((entry) => !isInsidePaths(entry, allowedPrefixes));
 
     if (disallowedPaths.length === 0) {
       return null;
@@ -343,26 +342,25 @@ export class VerificationService {
     );
   }
 
-  async collectDiffSummary(workspaceRoot) {
-    const run = async (args) =>
-      (
-        await execFileAsync("git", args, {
-          cwd: workspaceRoot,
-          windowsHide: true,
-          maxBuffer: defaultPreflightMaxBufferBytes
-        })
-      ).stdout;
+  /** `paths` limits the summary to what will be committed. */
+  async collectDiffSummary(workspaceRoot, { paths = null } = {}) {
+    const run = (args) => runGit(workspaceRoot, ["--literal-pathspecs", ...args], { raw: true });
+    const scope = paths ? ["--", ...paths] : [];
+    const diff = ["diff", "--text", "--no-ext-diff", "--no-textconv", "--no-renames"];
     const hasHead = await run(["rev-parse", "--verify", "HEAD"]).then(() => true, () => false);
-    const tracked = hasHead ? parseNumstat(await run(["diff", "--numstat", "HEAD"])) : [];
-    const statText = hasHead ? (await run(["diff", "--stat", "HEAD"])).trimEnd() : "";
-    const untrackedPaths = (await run(["ls-files", "--others", "--exclude-standard"]))
-      .split(/\r?\n/)
-      .map((entry) => normalizePath(entry))
+    const tracked = hasHead ? parseNumstatZ(await run([...diff, "--numstat", "-z", "HEAD", ...scope])) : [];
+    // The worktree can declare any file binary, and --numstat believes it: those are counted by hand.
+    for (const file of tracked.filter(({ added }) => added === null)) {
+      Object.assign(file, countPatchLines(await run([...diff, "HEAD", "--", file.path])));
+    }
+    const statText = hasHead ? (await run([...diff, "--stat", "HEAD", ...scope])).trimEnd() : "";
+    const untrackedPaths = (await run(["ls-files", "--others", "--exclude-standard", "-z", ...scope]))
+      .split("\0")
       .filter(Boolean);
     const untracked = [];
     for (const entry of untrackedPaths) {
       const content = await readFile(path.join(workspaceRoot, entry), "utf8").catch(() => "");
-      untracked.push({ path: entry, added: countLines(content), deleted: 0, binary: false });
+      untracked.push({ path: entry, added: countLines(content), deleted: 0 });
     }
 
     const files = [...tracked, ...untracked];
@@ -378,14 +376,14 @@ export class VerificationService {
     return { files, changedLines, stat };
   }
 
-  async enforceDiffGate({ item, workspaceRoot, payload, executionMode = "" }) {
+  async enforceDiffGate({ item, workspaceRoot, payload, executionMode = "", paths = null }) {
     if (this.config.diffGate.enabled === false) {
       return { result: null, diffStat: "" };
     }
 
     let summary;
     try {
-      summary = await this.collectDiffSummary(workspaceRoot);
+      summary = await this.collectDiffSummary(workspaceRoot, { paths });
     } catch (error) {
       if (executionMode === "real") {
         throw new Error(`diff gate requires a readable git workspace at ${workspaceRoot}: ${error.message}`, {
@@ -481,9 +479,15 @@ export class VerificationService {
       }
 
       const executable = resolveNodeToolCommand(command.command, args);
+      if (!executable.command) {
+        return this.buildResult(item, "blocked", `preflight command was not found on PATH (${label})`, payload);
+      }
       const outcome = await runProcess({
         ...executable,
         cwd: resolvedCommandCwd,
+        env: buildRuntimeProcessEnv({
+          providerConfig: { envPassthrough: [...preflightEnvKeys, ...this.config.envPassthrough] }
+        }),
         timeoutMs: positiveNumber(command.timeoutMs, this.config.preflightTimeoutMs),
         maxOutputBytes: this.config.preflightMaxBufferBytes,
         signal: this.abortSignal,
@@ -493,15 +497,16 @@ export class VerificationService {
         throw createRunCancelledError({ phase: "preflight" });
       }
 
-      if (outcome.timedOut || outcome.outputLimitExceeded) {
-        return this.buildResult(
-          item,
-          "blocked",
-          outcome.timedOut
-            ? `preflight command timed out (${label})`
-            : `preflight command exceeded the output limit (${label})`,
-          payload
-        );
+      if (outcome.timedOut) {
+        // A busy machine is enough for this: the ticket gets another chance.
+        return {
+          ...this.buildResult(item, "blocked", `preflight command timed out (${label})`, payload),
+          reasonCode: "preflight_timeout"
+        };
+      }
+
+      if (outcome.outputLimitExceeded) {
+        return this.buildResult(item, "blocked", `preflight command exceeded the output limit (${label})`, payload);
       }
 
       if (outcome.exitCode === null || !allowedExitCodes.includes(outcome.exitCode)) {
@@ -511,53 +516,85 @@ export class VerificationService {
           .trim()
           .slice(0, 240);
 
-        return this.buildResult(
-          item,
-          "blocked",
-          output ? `preflight command failed (${label}): ${output}` : `preflight command failed (${label})`,
-          payload
-        );
+        return {
+          ...this.buildResult(
+            item,
+            "blocked",
+            output ? `preflight command failed (${label}): ${output}` : `preflight command failed (${label})`,
+            payload
+          ),
+          ...(outcome.spawnError ? { reasonCode: "preflight_not_started" } : {})
+        };
       }
     }
 
     return null;
   }
 
-  async runPreflight({ item, workspaceRoot, payload, executionMode = "" }) {
+  async enforceSensitiveScan({ item, workspaceRoot, payload }, isRelevant = () => true) {
     const scanWorkspaceRoot = this.config.sensitiveScan?.workspaceRoot || workspaceRoot;
     const scanResult = await scanWorkspace(scanWorkspaceRoot, this.config.sensitiveScan);
-    if (scanResult.issues.length > 0) {
-      const topIssues = scanResult.issues
-        .slice(0, 3)
-        .map((issue) => `${issue.filePath}: ${issue.reason}`)
-        .join(", ");
-
-      return this.buildResult(
-        item,
-        "blocked",
-        `public hygiene scan failed: ${topIssues}`,
-        payload
-      );
+    const issues = scanResult.issues.filter((issue) => isRelevant(normalizeGitPath(issue.filePath)));
+    if (issues.length === 0) {
+      return null;
     }
 
-    const pathResult = await this.enforcePathPolicy({ item, workspaceRoot, payload, executionMode });
-    if (pathResult) {
-      return pathResult;
+    const topIssues = issues
+      .slice(0, 3)
+      .map((issue) => `${issue.filePath}: ${issue.reason}`)
+      .join(", ");
+    return this.buildResult(item, "blocked", `public hygiene scan failed: ${topIssues}`, payload);
+  }
+
+  /**
+   * The commands ran code of the target, which may have changed what the first checks saw. Only
+   * the allowed paths count here: reports left elsewhere are not committed and are removed later.
+   */
+  async recheckAfterCommands(request) {
+    const startResult = await this.enforceStartingPoint(request);
+    if (startResult) {
+      return { result: startResult };
     }
 
-    const diffGate = await this.enforceDiffGate({ item, workspaceRoot, payload, executionMode });
+    const allowedPrefixes = this.resolveAllowedPathPrefixes(request.item.decision.repo_target);
+    const changedPaths = await this.collectChangedPaths(request.workspaceRoot).catch((error) => {
+      // Only a dry run may look at a directory that is not a git worktree: it commits nothing.
+      if (request.executionMode === "real") {
+        throw error;
+      }
+      return [];
+    });
+    const paths = changedPaths.filter((entry) => isInsidePaths(entry, allowedPrefixes));
+    if (paths.length === 0) {
+      return { result: null };
+    }
+
+    const scanResult = await this.enforceSensitiveScan(request, (filePath) => isInsidePaths(filePath, allowedPrefixes));
+    return scanResult ? { result: scanResult } : this.enforceDiffGate({ ...request, paths });
+  }
+
+  async runPreflight({ item, workspaceRoot, payload, executionMode = "" }) {
+    const request = { item, workspaceRoot, payload, executionMode };
+    const earlyResult =
+      (await this.enforceStartingPoint(request)) ??
+      (await this.enforceSensitiveScan(request)) ??
+      (await this.enforcePathPolicy(request));
+    if (earlyResult) {
+      return earlyResult;
+    }
+
+    const diffGate = await this.enforceDiffGate(request);
     if (diffGate.result) {
       return { ...diffGate.result, diffStat: diffGate.diffStat };
     }
 
-    const commandResult = await this.runPreflightCommands({ item, workspaceRoot, payload, executionMode });
+    const commandResult = await this.runPreflightCommands(request);
     if (commandResult) {
       return { ...commandResult, diffStat: diffGate.diffStat };
     }
 
-    return {
-      ...this.buildResult(item, "approved", "preflight checks passed", payload),
-      diffStat: diffGate.diffStat
-    };
+    const recheck = this.config.preflightCommands.length > 0 ? await this.recheckAfterCommands(request) : { result: null };
+    const diffStat = recheck.diffStat || diffGate.diffStat;
+    return { ...(recheck.result ?? this.buildResult(item, "approved", "preflight checks passed", payload)), diffStat };
   }
 }

@@ -1,10 +1,11 @@
 import { existsSync } from "node:fs";
 import { runBudgetExhaustedCode } from "../agent-runtime/runtime-usage-ledger.js";
-import { PullRequestFollowUpService } from "../followup/follow-up-service.js";
+import { PullRequestFollowUpService, trackPullRequests } from "../followup/follow-up-service.js";
 import { runLockHeldCode, withRunLock } from "../scheduling/run-lock.js";
 import { redactText } from "../security/redaction.js";
 import { createCycleId, CycleStore } from "./cycle-store.js";
 import { TicketIntake } from "./intake.js";
+import { PublicationResumer } from "./resume-publications.js";
 import { createRunContext, createRunServices, recoverInterruptedRun } from "./run-context.js";
 import { summarizeQueue, WorkItemStore } from "./work-item-store.js";
 
@@ -64,6 +65,15 @@ function writeRunSummary(context, { ledger, memory, intake, ...details }) {
   });
 }
 
+/** After every paid call, not at the end: what a killed cycle has spent is spent all the same. */
+async function recordSpending({ cycles, workItems, runId, ticketKey, costUsd, totalUsd }) {
+  await cycles.recordCost(runId, totalUsd);
+  const item = ticketKey ? await workItems.get(ticketKey) : null;
+  if (item && costUsd > 0) {
+    await workItems.update(ticketKey, { costUsd: roundUsd(item.costUsd + costUsd) });
+  }
+}
+
 async function closeInterruptedWork(cycles, workItems) {
   await cycles.closeInterrupted();
   await workItems.closeInterrupted();
@@ -92,6 +102,8 @@ async function runLockedCycle({ context, cycles, workItems, emit }) {
   const worked = new Set();
   try {
     services = createRunServices(context);
+    services.agentRuntime.onUsage = ({ ticketKey, costUsd, totalUsd }) =>
+      recordSpending({ cycles, workItems, runId, ticketKey, costUsd, totalUsd });
     await recoverInterruptedRun(context, services);
 
     const followUps = await new PullRequestFollowUpService({
@@ -105,6 +117,10 @@ async function runLockedCycle({ context, cycles, workItems, emit }) {
     }).run();
     result.followUps = followUps.handled;
     followUps.worked.forEach((ticketKey) => worked.add(ticketKey));
+
+    const resumed = await new PublicationResumer({ context, services, workItems, emit: track }).run();
+    resumed.forEach((ticketKey) => worked.add(ticketKey));
+    await trackPullRequests({ records: await services.ticketMemoryAdapter.listRecords(), workItems });
 
     reasonCode = findIntakeBlocker({
       followUps,
@@ -130,12 +146,6 @@ async function runLockedCycle({ context, cycles, workItems, emit }) {
 
   const ledger = services?.agentRuntime.usageLedger;
   const usage = ledger?.summary();
-  for (const [ticketKey, { costUsd }] of Object.entries(usage?.byTicket ?? {})) {
-    const item = await workItems.get(ticketKey);
-    if (item && costUsd > 0) {
-      await workItems.update(ticketKey, { costUsd: roundUsd(item.costUsd + costUsd) });
-    }
-  }
 
   const memory = services?.adapters.llmMemory.getUsage() ?? null;
   result.costUsd = usage?.costUsd ?? 0;
@@ -182,7 +192,7 @@ function warnAboutStaleLock(logger) {
 
 /** Tidies up after a run that was killed. Leaves everything alone while another run is alive. */
 export async function recoverInterruptedWork({ config, cycles, workItems, ...overrides }) {
-  const context = createRunContext({ config, runId: "recovery", ...overrides });
+  const context = createRunContext({ config, runId: "recovery", unattended: true, ...overrides });
   try {
     await withRunLock(
       config.scheduling.lockFile,
@@ -216,7 +226,7 @@ export async function runCycle({
   dryRunOverride,
   executionEnabledOverride
 }) {
-  const context = createRunContext({ config, runId: createCycleId(), abortSignal, dryRunOverride, executionEnabledOverride });
+  const context = createRunContext({ config, runId: createCycleId(), abortSignal, unattended: true, dryRunOverride, executionEnabledOverride });
   try {
     return await withRunLock(
       config.scheduling.lockFile,

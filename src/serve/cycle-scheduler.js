@@ -8,12 +8,13 @@ const minimumPauseMs = 60000;
  * is a file, so it survives restarts and can also be set by hand.
  */
 export class CycleScheduler {
-  constructor({ runCycle, intervalMs, pauseFile, emit, onError }) {
+  constructor({ runCycle, intervalMs, pauseFile, emit, onError, onIdle = () => {} }) {
     this.runCycle = runCycle;
     this.intervalMs = intervalMs;
     this.pauseFile = pauseFile;
     this.emit = emit;
     this.onError = onError;
+    this.onIdle = onIdle;
     this.current = null;
     this.stopping = false;
     this.paused = false;
@@ -85,6 +86,7 @@ export class CycleScheduler {
       .finally(async () => {
         this.paused = await this.readPause();
         this.current = null;
+        this.onIdle();
         this.scheduleNext(Date.now() + minimumPauseMs);
       });
     return true;

@@ -38,6 +38,17 @@ function createToolError(request, { code = "", message = "" }) {
   return error;
 }
 
+function createBridgeError(request, exitCode, bridgeError, output) {
+  if (bridgeError?.type === "tool") {
+    return createToolError(request, bridgeError);
+  }
+
+  const error = createClientError("MCP_BRIDGE_FAILED", `MCP bridge failed (${exitCode}): ${bridgeError?.message ?? output}`);
+  // What went wrong in the worktree, for example GIT_REMOTE_FAILED.
+  error.bridgeCode = bridgeError?.code ?? "";
+  return error;
+}
+
 function parseBridgeError(stderr) {
   const line = stderr.trim().split(/\r?\n/).at(-1) ?? "";
   try {
@@ -227,14 +238,7 @@ class ExternalCommandMcpClient {
         settle();
         if (code !== 0) {
           const bridgeError = parseBridgeError(stderr);
-          reject(
-            bridgeError?.type === "tool"
-              ? createToolError(request, bridgeError)
-              : createClientError(
-                  "MCP_BRIDGE_FAILED",
-                  `MCP bridge failed (${code}): ${bridgeError?.message ?? (stderr || stdout)}`
-                )
-          );
+          reject(createBridgeError(request, code, bridgeError, stderr || stdout));
           return;
         }
 

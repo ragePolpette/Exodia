@@ -24,11 +24,16 @@ function describeExecution(entry, dryRun) {
     reasonCode: entry.reasonCode ?? ""
   };
   if (entry.reasonCode === "worktree_claimed") {
-    return result("execution", "triaged", entry.reason, { reasonCode: entry.reasonCode });
+    return result("execution", "triaged", entry.reason, { reasonCode: entry.reasonCode, retry: "later" });
+  }
+  if (entry.status === "blocked" && entry.retryable) {
+    // The tests ran out of time or did not start: worth another try, but it does count as one.
+    return result("execution", "failed", entry.reason, { ...extras, retry: "failed" });
   }
   if (entry.status === "failed") {
-    const code = entry.runtimeDiagnostics?.code ?? "";
-    return result("execution", "failed", entry.reason, { ...extras, reasonCode: code, retry: retryFor(code) });
+    const code = entry.runtimeDiagnostics?.code || extras.reasonCode;
+    const retry = entry.retryable ? "later" : retryFor(code);
+    return result("execution", "failed", entry.reason, { ...extras, reasonCode: code, retry });
   }
   if (entry.status === "dry_run_planned" || (dryRun && entry.status === "pr_opened" && !/^https?:/.test(entry.pullRequestUrl))) {
     return result("execution", "proposal_ready", `dry run: ${entry.reason}`, { branchName: extras.branchName });
@@ -46,6 +51,28 @@ function describeVerification(entry) {
   return result("audit", entry.status === "needs_review" ? "needs_human" : entry.status, entry.reason);
 }
 
+function describeTriage(entry) {
+  const decision = entry?.status_decision ?? "";
+  if (entry?.runtime_failure && decision.startsWith("feasible")) {
+    return result("triage", "failed", "the ticket could not be analyzed", {
+      reasonCode: entry.runtime_failure,
+      retry: retryFor(entry.runtime_failure)
+    });
+  }
+  const status = triageStatuses[decision] ?? (isDeferredStatus(decision) ? decision : "triage_skipped");
+  return result("triage", status, entry?.short_reason);
+}
+
+/** The approval question reached nobody: without another attempt the ticket would wait forever. */
+function describeUndeliveredApproval(dryRun) {
+  return dryRun
+    ? result("triage", "triaged", "dry run: a person would be asked to approve the ticket")
+    : result("triage", "needs_human", "the approval question could not be delivered", {
+        reasonCode: "approval_not_delivered",
+        retry: "later"
+      });
+}
+
 /**
  * Condenses what one run did with one ticket into the state shown to people. The furthest phase
  * wins; `awaiting` says that Exodia has asked a person something and waits for the answer.
@@ -61,9 +88,11 @@ export function describeTicketResult({ summary, ticketKey, awaiting = false }) {
   } else if (verification) {
     described = describeVerification(verification);
   } else {
-    const decision = triage?.status_decision ?? "";
-    const status = triageStatuses[decision] ?? (isDeferredStatus(decision) ? decision : "triage_skipped");
-    described = result("triage", status, triage?.short_reason);
+    const approval = summary.workflow?.records.find((record) => record.ticketKey === ticketKey);
+    described =
+      approval?.state === "awaiting_human_approval" && !approval.approval.interactionId
+        ? describeUndeliveredApproval(summary.dryRun)
+        : describeTriage(triage);
   }
 
   if (awaiting && ["triaged", "needs_human", "blocked", "approved"].includes(described.status)) {

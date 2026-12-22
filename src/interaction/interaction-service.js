@@ -13,7 +13,10 @@ import {
   summarizeFunctionalInteractionResponse
 } from "./interaction-contracts.js";
 import { buildClarificationInsight } from "../memory/semantic-insights.js";
+import { redactText } from "../security/redaction.js";
 import { SlackMcpTransport } from "./slack-mcp-transport.js";
+
+const approvalPhase = "candidate_approval";
 
 function unique(values) {
   return [...new Set(values.filter(Boolean))];
@@ -52,8 +55,11 @@ export class InteractionService {
     mcpClient,
     logger,
     securityConfig,
-    targeting
+    targeting,
+    dryRun = false
   }) {
+    this.dryRun = dryRun;
+    this.plannedQuestions = new Set();
     this.config = config;
     this.store = store;
     this.jiraAdapter = jiraAdapter;
@@ -89,14 +95,20 @@ export class InteractionService {
     return [
       `${prefix}[Interaction ${interaction.id}] Clarification required for ${ticket.key}`,
       `Phase: ${interaction.phase}`,
-      `Question: ${interaction.question}`,
-      interaction.reason ? `Why: ${interaction.reason}` : "",
+      // Written by a model from the ticket, and sent to places more people can read.
+      `Question: ${redactText(interaction.question, this.securityConfig?.redaction)}`,
+      interaction.reason ? `Why: ${redactText(interaction.reason, this.securityConfig?.redaction)}` : "",
       interaction.phase === "candidate_approval"
         ? "Reply with /exodia approve or /exodia reject. Only authorized responders are accepted."
         : "Reply here or on the configured Slack thread, optionally prefixed with /exodia answer. Only authorized responders are accepted."
     ]
       .filter(Boolean)
       .join("\n");
+  }
+
+  /** True for a ticket whose question was only planned, because this is a dry run. */
+  hasPlannedQuestion(ticketKey) {
+    return this.plannedQuestions.has(ticketKey);
   }
 
   async listPendingInteractions() {
@@ -117,8 +129,11 @@ export class InteractionService {
       return pendingForTicket;
     }
 
-    const questionCount = records.filter((record) => record.ticketKey === ticket.key).length;
-    if (questionCount >= (this.config.maxQuestionsPerTicket ?? 1)) {
+    // The limit protects people from being asked again and again; an approval is not optional.
+    const questionCount = records.filter(
+      (record) => record.ticketKey === ticket.key && record.phase !== approvalPhase
+    ).length;
+    if (phase !== approvalPhase && questionCount >= (this.config.maxQuestionsPerTicket ?? 1)) {
       this.logger?.warn("Interaction skipped because max questions per ticket was reached", {
         ticketKey: ticket.key,
         phase
@@ -128,6 +143,11 @@ export class InteractionService {
 
     const destinations = this.resolveDestinations();
     if (destinations.length === 0) {
+      return null;
+    }
+    if (this.dryRun) {
+      this.plannedQuestions.add(ticket.key);
+      this.logger?.info("Dry run: a question would be asked", { ticketKey: ticket.key, phase, destinations });
       return null;
     }
 

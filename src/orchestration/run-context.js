@@ -6,11 +6,14 @@ import { ImplementationArtifactStore } from "../agent-runtime/implementation-art
 import { ExecutionAgent } from "../agents/execution-agent.js";
 import { InteractionService } from "../interaction/interaction-service.js";
 import { InteractionStore } from "../interaction/interaction-store.js";
+import { PublicationStore } from "../execution/publication-store.js";
 import { createLogger } from "../logging/logger.js";
 import { resolveRunLogPaths, RunLogStore } from "../logging/run-log-store.js";
 import { FileMemoryStore } from "../memory/file-memory-store.js";
 import { ChildRegistry } from "../process/child-registry.js";
 import { TicketWorkflowStore } from "./ticket-workflow-store.js";
+
+export const recoveryFailedCode = "RECOVERY_FAILED";
 
 export function resolveRunSettings(config, { modeOverride, dryRunOverride, executionEnabledOverride } = {}) {
   return {
@@ -31,7 +34,13 @@ export function resolveExecutionTrustLevel(config, { dryRun, executionEnabled })
 }
 
 /** Identity, settings and logging of one run; nothing here can fail because of the configured adapters. */
-export function createRunContext({ config, runId = `exodia-${randomUUID()}`, abortSignal = null, ...overrides }) {
+export function createRunContext({
+  config,
+  runId = `exodia-${randomUUID()}`,
+  abortSignal = null,
+  unattended = false,
+  ...overrides
+}) {
   const startedAt = new Date().toISOString();
   const logPaths = resolveRunLogPaths(config.logging, runId, startedAt);
   const runLogStore = new RunLogStore(logPaths);
@@ -40,6 +49,7 @@ export function createRunContext({ config, runId = `exodia-${randomUUID()}`, abo
     runId,
     startedAt,
     abortSignal,
+    unattended,
     ...resolveRunSettings(config, overrides),
     logPaths,
     runLogStore,
@@ -56,13 +66,18 @@ export function createRunContext({ config, runId = `exodia-${randomUUID()}`, abo
 /** Adapters, stores and services shared by the phases of one run. */
 export function createRunServices(context) {
   const { config, logger, runId, abortSignal, dryRun, executionEnabled } = context;
+  // A dry cycle leaves no trace anywhere. A dry `run` or `triage` that a person started may still
+  // ask its questions and keep its notes: it only holds back what touches the repository.
+  const silent = context.unattended && dryRun;
+  const publications = new PublicationStore(config.unattended.publicationsFile);
   const childRegistry = new ChildRegistry(config.unattended.activeProcessesFile);
   const { adapters, agentRuntime, ticketMemoryAdapter, kinds, mcpClient } = buildAdapters({
     config,
     logger,
     runId,
     abortSignal,
-    childRegistry
+    childRegistry,
+    silent
   });
   const analysisArtifactStore = new AnalysisArtifactStore(new FileMemoryStore(config.agentRuntime.artifactFile));
   const implementationArtifactStore = new ImplementationArtifactStore(
@@ -81,7 +96,8 @@ export function createRunServices(context) {
         mcpClient,
         logger,
         securityConfig: config.security,
-        targeting: config.targeting
+        targeting: config.targeting,
+        dryRun: silent
       })
     : null;
   const executionAgent = new ExecutionAgent({
@@ -96,6 +112,7 @@ export function createRunServices(context) {
     agentRuntime,
     analysisArtifactStore,
     implementationArtifactStore,
+    publications,
     logger,
     securityConfig: config.security,
     runtimePromptConfig: config,
@@ -113,6 +130,7 @@ export function createRunServices(context) {
     workflowStore,
     interactionService,
     executionAgent,
+    publications,
     childRegistry
   };
 }
@@ -123,7 +141,14 @@ export async function recoverInterruptedRun({ config, executionEnabled, dryRun, 
   if (ended > 0) {
     logger.warn("Ended processes left behind by an interrupted run", { count: ended });
   }
-  if (executionEnabled && !dryRun && existsSync(config.unattended.activeWorkFile)) {
+  if (!executionEnabled || dryRun || !existsSync(config.unattended.activeWorkFile)) {
+    return;
+  }
+  try {
     await services.executionAgent.worktreeClaims.recover(services.adapters.bitbucket);
+  } catch (cause) {
+    const error = new Error(`the worktree of an interrupted run could not be tidied up: ${cause.message}`, { cause });
+    error.code = recoveryFailedCode;
+    throw error;
   }
 }

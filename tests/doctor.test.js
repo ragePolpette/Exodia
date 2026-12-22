@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { loadConfig } from "../src/config/load-config.js";
 import { renderDoctorReport, runDoctor } from "../src/doctor/doctor-service.js";
 import { requiredToolsByAdapter } from "../src/doctor/mcp-checks.js";
-import { checkWorkspace } from "../src/doctor/workspace-checks.js";
+import { checkExecutionPolicies, checkWorkspace } from "../src/doctor/workspace-checks.js";
 import { listServerTools } from "../src/mcp/list-server-tools.js";
 import { createFakeClaude, createTargetWorktree } from "./helpers/fake-claude.js";
 
@@ -104,6 +104,21 @@ test("real execution without policies fails, line by line", async () => {
   const warnings = find(result, "policies").filter((check) => check.status === "warn").map((check) => check.detail).join("\n");
   assert.match(warnings, /followUp\.allowedReviewers is empty/);
   assert.equal(result.status, "failed");
+});
+
+test("the doctor warns when anybody could take the name of a reviewer or approver", () => {
+  const warningsFor = (names) =>
+    checkExecutionPolicies({
+      execution: { enabled: true, dryRun: false },
+      interaction: { enabled: true, allowedResponders: names },
+      followUp: { enabled: true, allowedReviewers: names }
+    })
+      .filter(({ detail }) => /holds a display name/.test(detail))
+      .map(({ status }) => status);
+
+  assert.deepEqual(warningsFor(["jane doe"]), ["warn", "warn"]);
+  assert.deepEqual(warningsFor(["lead@example.invalid", "jane doe"]), ["warn", "warn"]);
+  assert.deepEqual(warningsFor(["557058:00000000-0000-0000-0000-000000000000", "lead@example.invalid"]), []);
 });
 
 async function mcpConfig(registry, { envPassthrough = [], mode = "external" } = {}) {

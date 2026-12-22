@@ -1,7 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { defaultFileSystem, findProgramOnPath, pathApi } from "../process/find-program.js";
 
-const defaultFileSystem = { existsSync, readFileSync };
 const nodeScriptPattern = /\.(?:js|mjs|cjs)$/i;
 const windowsShimPattern = /\.(?:cmd|bat)$/i;
 const windowsPackageTargets = [
@@ -14,20 +13,6 @@ export class ClaudeCodeLauncherError extends Error {
     super(message);
     this.name = "ClaudeCodeLauncherError";
   }
-}
-
-function pathApi(platform) {
-  return platform === "win32" ? path.win32 : path.posix;
-}
-
-function listPathDirectories(env, platform) {
-  const api = pathApi(platform);
-  const rawPath = platform === "win32" ? env.Path ?? env.PATH ?? "" : env.PATH ?? "";
-  // Relative entries would resolve inside the target worktree, whose content is not trusted.
-  return `${rawPath}`
-    .split(api.delimiter)
-    .map((entry) => entry.trim().replace(/^"(.*)"$/, "$1"))
-    .filter((entry) => entry && api.isAbsolute(entry));
 }
 
 // npm writes `"%dp0%\...\target" %*` (current cmd-shim) or `"%~dp0\...\target" %*` (older ones).
@@ -65,14 +50,6 @@ function toLauncher(program, { platform, fileSystem, nodePath }) {
     : { command: resolvedProgram, prefixArgs: [] };
 }
 
-function executableNames(command, platform) {
-  if (platform !== "win32" || path.win32.extname(command)) {
-    return [command];
-  }
-
-  return [`${command}.exe`, `${command}.cmd`, `${command}.bat`];
-}
-
 /**
  * Resolves the configured command to a program that can be spawned without a shell.
  * Lookup is explicit because on Windows a bare name is searched in the child cwd first
@@ -101,12 +78,9 @@ export function resolveClaudeCodeLauncher({
     return toLauncher(requested, options);
   }
 
-  const directories = listPathDirectories(env, platform);
-  for (const name of executableNames(requested, platform)) {
-    const match = directories.map((directory) => api.join(directory, name)).find((candidate) => fileSystem.existsSync(candidate));
-    if (match) {
-      return toLauncher(match, options);
-    }
+  const match = findProgramOnPath(requested, { env, platform, fileSystem });
+  if (match) {
+    return toLauncher(match, options);
   }
 
   throw new ClaudeCodeLauncherError(

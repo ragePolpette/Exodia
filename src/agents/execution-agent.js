@@ -6,9 +6,11 @@ import { buildExecutionInsight } from "../memory/semantic-insights.js";
 import { buildWorktreeKey, WorktreeClaims } from "../memory/worktree-claim.js";
 import { VerificationService } from "../verification/verification-service.js";
 import { AgentPromptContextBuilder } from "../agent-runtime/agent-prompt-context.js";
+import { resolveVerificationLoops } from "../agent-runtime/agent-runtime-contracts.js";
 import { isDeferredStatus } from "../contracts/harness-contracts.js";
 import { createRunCancelledError, deferredStatusOf, isRunStoppedError } from "../agent-runtime/runtime-usage-ledger.js";
-import { buildChangeNames } from "../execution/change-names.js";
+import { buildChangeNames, toPublishableTicket } from "../execution/change-names.js";
+import { describeBridgeCode, isDefinitiveGitRefusal, isServiceOutage } from "../mcp/service-outage.js";
 import { redactText } from "../security/redaction.js";
 
 function unique(values) {
@@ -44,6 +46,14 @@ function markdownList(values, { maxItems = 8, redaction } = {}) {
   return rendered.join("\n");
 }
 
+/** Text of the ticket, marked as a quotation: whoever wrote it is not the author of the pull request. */
+function quote(text) {
+  return text
+    .split("\n")
+    .map((line) => `> ${line}`.trimEnd())
+    .join("\n");
+}
+
 const PULL_REQUEST_SIGNATURE = "Signed-off-by: Exodia";
 
 export class ExecutionAgent {
@@ -59,6 +69,7 @@ export class ExecutionAgent {
     agentRuntime,
     analysisArtifactStore,
     implementationArtifactStore,
+    publications = null,
     logger,
     securityConfig,
     runtimePromptConfig,
@@ -80,6 +91,7 @@ export class ExecutionAgent {
     this.agentRuntime = agentRuntime;
     this.analysisArtifactStore = analysisArtifactStore;
     this.implementationArtifactStore = implementationArtifactStore;
+    this.publications = publications;
     this.logger = logger;
     this.securityConfig = securityConfig;
     this.promptContextBuilder = new AgentPromptContextBuilder(runtimePromptConfig ?? {});
@@ -115,13 +127,14 @@ export class ExecutionAgent {
     );
   }
 
-  async resetTicketWorkspace(scopedTicket, branchName, executionMode) {
+  /** Back to `startSha`, which also drops commits that nobody checked; then the ticket branch is left. */
+  async resetTicketWorkspace(scopedTicket, { branchName, startSha = "" }, executionMode) {
     if (executionMode !== "real" || !this.bitbucketAdapter.resetWorkspace) {
       return {};
     }
 
     try {
-      await this.bitbucketAdapter.resetWorkspace(scopedTicket, branchName);
+      await this.bitbucketAdapter.resetWorkspace(scopedTicket, branchName, { commitSha: startSha });
       return { workspaceReset: "done" };
     } catch (error) {
       this.logger?.warn?.("Ticket workspace reset failed", {
@@ -129,12 +142,13 @@ export class ExecutionAgent {
         branchName,
         error: error.message
       });
+      this.worktreeClaims.markUntidy();
       return { workspaceReset: "failed" };
     }
   }
 
   async finishWithoutPullRequest(scopedTicket, payload, executionMode, status, reason, extras = {}) {
-    const resetExtras = await this.resetTicketWorkspace(scopedTicket, payload.branchName, executionMode);
+    const resetExtras = await this.resetTicketWorkspace(scopedTicket, payload, executionMode);
     return this.service.buildPlannedResult(scopedTicket, status, reason, {
       ...extras,
       ...resetExtras
@@ -182,10 +196,16 @@ export class ExecutionAgent {
     };
   }
 
-  buildInitialPayload(ticket, analysis) {
+  /** A branch that was pushed once keeps its name, even if somebody renames the ticket. */
+  async planBranch(ticket) {
+    const published = await this.publications?.get(ticket.key);
+    return published?.branchName || this.bitbucketAdapter.planBranch(toPublishableTicket(ticket, this.securityConfig?.redaction));
+  }
+
+  async buildInitialPayload(ticket, analysis) {
     return {
-      branchName: this.bitbucketAdapter.planBranch(ticket),
-      ...buildChangeNames(ticket, analysis, this.verificationService.config)
+      branchName: await this.planBranch(ticket),
+      ...buildChangeNames(ticket, analysis, this.verificationService.config, this.securityConfig?.redaction)
     };
   }
 
@@ -337,9 +357,10 @@ export class ExecutionAgent {
     let currentPayload = { ...payload };
     let finalImplementation = null;
     let finalImplementationVerification = null;
-    const maxLoops =
-      analysisArtifact?.verificationPlan?.maxVerificationLoops ??
-      this.agentRuntime.config.implementation.maxVerificationLoops;
+    const maxLoops = resolveVerificationLoops(
+      analysisArtifact?.verificationPlan?.maxVerificationLoops,
+      this.agentRuntime.config.implementation.maxVerificationLoops
+    );
 
     for (let attemptNumber = 1; attemptNumber <= maxLoops; attemptNumber += 1) {
       const implementation = await this.agentRuntime.implementPlan({
@@ -508,17 +529,19 @@ export class ExecutionAgent {
       : "";
 
     return [
-      `# ${scopedTicket.key}: ${sanitizeSingleLine(scopedTicket.summary)}`,
+      `# ${scopedTicket.key}: ${sanitizeSingleLine(redactText(scopedTicket.summary ?? "", redactionConfig))}`,
       "",
       "## Bug",
-      ticketDescription || "No ticket description provided.",
+      ticketDescription ? quote(ticketDescription) : "No ticket description provided.",
       "",
       "## Analysis",
       analysisSummary || "No analysis summary provided.",
       "",
-      `- Product target: ${scopedTicket.productTarget ?? "unknown"}`,
-      `- Repository target: ${scopedTicket.repoTarget ?? "UNKNOWN"}`,
-      `- Area: ${analysisArtifact?.area ?? scopedTicket.area ?? "unknown"}`,
+      ...[
+        `- Product target: ${scopedTicket.productTarget ?? "unknown"}`,
+        `- Repository target: ${scopedTicket.repoTarget ?? "UNKNOWN"}`,
+        `- Area: ${analysisArtifact?.area ?? scopedTicket.area ?? "unknown"}`
+      ].map((line) => sanitizeSingleLine(redactText(line, redactionConfig))),
       diagnosticsSummary ? `- Diagnostics: ${diagnosticsSummary}` : null,
       "",
       memoryUsed.length > 0 ? "## Memory used" : null,
@@ -653,49 +676,7 @@ export class ExecutionAgent {
         continue;
       }
 
-      const changedFiles = result.committedPaths ?? result.changedFiles ?? [];
-      const ticketRecord = {
-        ticket_key: result.ticketKey,
-        project_key: result.projectKey,
-        product_target: result.productTarget,
-        repo_target: result.repoTarget,
-        status_decision: item.decision.status_decision,
-        confidence: item.decision.confidence,
-        short_reason: result.reason,
-        implementation_hint: item.decision.implementation_hint ?? "",
-        branch_name: result.branchName,
-        pr_url: result.pullRequestUrl,
-        last_outcome: result.status,
-        recheck_conditions: item.decision.recheck_conditions ?? [],
-        pr_id: result.pullRequestId,
-        ...(result.pullRequestUrl && changedFiles.length > 0 ? { changed_files: changedFiles } : {})
-      };
-      await this.ticketMemoryAdapter.upsertRecords([ticketRecord]);
-
-      try {
-        // Mock execution opens imaginary pull requests: they must not become shared memories.
-        const insight =
-          executionMode === "dry-run-mock"
-            ? null
-            : buildExecutionInsight(item.ticket, item.decision, result, this.securityConfig?.redaction);
-        if (insight) {
-          const note = await this.semanticMemoryAdapter?.captureExecutionInsight?.(insight);
-          if (note?.id) {
-            await this.ticketMemoryAdapter.upsertRecords([
-              {
-                ...ticketRecord,
-                memory_episode_ids: appendEpisode(item.decision.memory_episode_ids, note.id)
-              }
-            ]);
-          }
-        }
-      } catch (error) {
-        this.logger?.debug("Semantic memory execution capture skipped", {
-          ticketKey: item.ticket?.key ?? result.ticketKey,
-          error: error.toolCode ?? error.message
-        });
-      }
-
+      await this.recordOutcome(item, result, executionMode);
       if (result.status === "blocked" || result.status === "not_feasible" || result.status === "failed") {
         this.logger?.warn?.("Execution item did not complete; continuing with the next ticket", {
           ticketKey: result.ticketKey,
@@ -708,8 +689,56 @@ export class ExecutionAgent {
     return results;
   }
 
+  /** Remembers the outcome, so that later runs know the ticket, and tells the shared memory. */
+  async recordOutcome(item, result, executionMode) {
+    const changedFiles = result.committedPaths ?? result.changedFiles ?? [];
+    const ticketRecord = {
+      ticket_key: result.ticketKey,
+      project_key: result.projectKey,
+      product_target: result.productTarget,
+      repo_target: result.repoTarget,
+      status_decision: item.decision.status_decision,
+      confidence: item.decision.confidence,
+      short_reason: result.reason,
+      implementation_hint: item.decision.implementation_hint ?? "",
+      branch_name: result.branchName,
+      pr_url: result.pullRequestUrl,
+      // A retry was promised: "blocked" would keep the next run away from the ticket.
+      last_outcome: result.retryable ? "failed" : result.status,
+      recheck_conditions: item.decision.recheck_conditions ?? [],
+      pr_id: result.pullRequestId,
+      ...(executionMode === "dry-run-mock" ? { dry_run: true } : {}),
+      ...(result.pullRequestUrl && changedFiles.length > 0 ? { changed_files: changedFiles } : {})
+    };
+    await this.ticketMemoryAdapter.upsertRecords([ticketRecord]);
+
+    try {
+      // Mock execution opens imaginary pull requests: they must not become shared memories.
+      const insight =
+        executionMode === "dry-run-mock"
+          ? null
+          : buildExecutionInsight(item.ticket, item.decision, result, this.securityConfig?.redaction);
+      if (insight) {
+        const note = await this.semanticMemoryAdapter?.captureExecutionInsight?.(insight);
+        if (note?.id) {
+          await this.ticketMemoryAdapter.upsertRecords([
+            {
+              ...ticketRecord,
+              memory_episode_ids: appendEpisode(item.decision.memory_episode_ids, note.id)
+            }
+          ]);
+        }
+      }
+    } catch (error) {
+      this.logger?.debug("Semantic memory execution capture skipped", {
+        ticketKey: item.ticket?.key ?? result.ticketKey,
+        error: error.toolCode ?? error.message
+      });
+    }
+  }
+
   async executeItemSafely(item, prompts, executionMode, analysisByTicket) {
-    const state = { branchName: "", worktreeClaim: null };
+    const state = { branchName: "", startSha: "", worktreeClaim: null };
     try {
       return await this.executeItem(item, prompts, executionMode, analysisByTicket, state);
     } catch (error) {
@@ -726,12 +755,16 @@ export class ExecutionAgent {
         ticketKey: scopedTicket.key,
         error: error.message
       });
+      if (state.committed && isDefinitiveGitRefusal(error)) {
+        await this.publications?.remove(scopedTicket.key);
+      }
       const reason = `execution failed: ${redactText(error.message, this.securityConfig?.redaction)}`;
+      const extras = { reasonCode: describeBridgeCode(error), retryable: isServiceOutage(error) };
       if (!state.branchName) {
-        return this.service.buildPlannedResult(scopedTicket, "failed", reason);
+        return this.service.buildPlannedResult(scopedTicket, "failed", reason, extras);
       }
 
-      return await this.finishWithoutPullRequest(scopedTicket, state, executionMode, "failed", reason);
+      return await this.finishWithoutPullRequest(scopedTicket, state, executionMode, "failed", reason, extras);
     } finally {
       await this.worktreeClaims.release(state.worktreeClaim);
     }
@@ -803,19 +836,24 @@ export class ExecutionAgent {
           workspaceRoot: this.resolveWorkspaceRoot(),
           repoTarget: scopedTicket.repoTarget
         }),
-        { branchName: this.bitbucketAdapter.planBranch(scopedTicket), ticketKey: scopedTicket.key }
+        { branchName: await this.planBranch(scopedTicket), ticketKey: scopedTicket.key }
       );
       if (!state.worktreeClaim.acquired) {
         return this.service.buildPlannedResult(scopedTicket, "blocked", state.worktreeClaim.reason, {
           reasonCode: "worktree_claimed"
         });
       }
+
+      const unfinished = await this.publications?.get(scopedTicket.key);
+      if (unfinished?.state === "committed" && unfinished.kind === "ticket") {
+        return this.resumePublication(unfinished);
+      }
     }
 
     await this.checkoutBaseBranch(scopedTicket, executionMode);
 
     const diagnostics = await this.maybeRunDiagnostics(scopedTicket);
-    let payload = this.buildInitialPayload(scopedTicket, analysisArtifact);
+    let payload = await this.buildInitialPayload(scopedTicket, analysisArtifact);
 
     if (diagnostics?.used && (diagnostics.shouldBlock || (diagnostics.blockers ?? []).length > 0)) {
       return this.service.buildPlannedResult(
@@ -854,8 +892,19 @@ export class ExecutionAgent {
     }
 
     if (executionMode !== "dry-run-mcp") {
-      await this.bitbucketAdapter.createBranch(scopedTicket, payload.branchName);
-      state.branchName = payload.branchName;
+      const created = await this.bitbucketAdapter.createBranch(scopedTicket, payload.branchName, {
+        avoidExisting: executionMode === "real"
+      });
+      this.warnAboutBackup(created, scopedTicket);
+      payload = {
+        ...payload,
+        branchName: created?.branchName ?? payload.branchName,
+        startSha: created?.commitSha ?? ""
+      };
+      Object.assign(state, { branchName: payload.branchName, startSha: payload.startSha });
+      if (executionMode === "real") {
+        await this.worktreeClaims.markCheckedOut({ branchName: payload.branchName });
+      }
       await this.bitbucketAdapter.checkoutBranch(scopedTicket, payload.branchName);
     }
 
@@ -928,11 +977,22 @@ export class ExecutionAgent {
       );
     }
 
+    // Before the changes are counted: committed ones would look like no changes at all.
+    const moved = await this.verificationService.enforceStartingPoint({
+      item: { ...item, ticket: scopedTicket },
+      workspaceRoot: this.resolveWorkspaceRoot(),
+      payload
+    });
+    if (moved) {
+      return this.finishWithoutPullRequest(scopedTicket, payload, executionMode, "blocked", moved.reason, implementationExtras);
+    }
+
     if (
       implementation?.status === "completed" &&
       Array.isArray(implementation.changedFiles) &&
       implementation.changedFiles.length === 0
     ) {
+      await this.resetTicketWorkspace(scopedTicket, payload, executionMode);
       return {
         ...this.service.buildPlannedResult(
           scopedTicket,
@@ -957,7 +1017,11 @@ export class ExecutionAgent {
         executionMode,
         "blocked",
         preflightResult.reason,
-        { ...implementationExtras, ...diffExtras }
+        {
+          ...implementationExtras,
+          ...diffExtras,
+          ...(preflightResult.reasonCode ? { reasonCode: preflightResult.reasonCode, retryable: true } : {})
+        }
       );
     }
 
@@ -998,7 +1062,7 @@ export class ExecutionAgent {
       scopedTicket,
       payload.branchName,
       payload.commitMessage,
-      { allowedPaths: this.resolveAllowedCommitPaths(scopedTicket) }
+      { allowedPaths: this.resolveAllowedCommitPaths(scopedTicket), expectedHead: payload.startSha }
     );
 
     if (commitResult?.skipped) {
@@ -1012,48 +1076,82 @@ export class ExecutionAgent {
       );
     }
 
-    await this.bitbucketAdapter.pushBranch?.(scopedTicket, payload.branchName);
-
-    const pullRequest = await this.bitbucketAdapter.openPullRequest(
-      {
-        ...scopedTicket,
-        summary: payload.pullRequestTitle.replace(/^\[[^\]]+\]\s*/, "") || scopedTicket.summary
-      },
-      payload.branchName,
-      commitResult,
-      {
-        description: payload.pullRequestDescription
-      }
-    );
-
-    if (executionMode === "real" && !pullRequest?.link) {
-      return this.service.buildPlannedResult(
-        scopedTicket,
-        "failed",
-        "pull request creation did not return a URL",
-        implementationExtras
-      );
-    }
-
-    const ticketCommentExtras = await this.postPullRequestTicketComment(scopedTicket, pullRequest, {
+    const publication = {
+      ticketKey: scopedTicket.key,
+      kind: "ticket",
+      state: "committed",
+      ticket: { ...scopedTicket, summary: payload.pullRequestTitle.replace(/^\[[^\]]+\]\s*/, "") },
+      decision,
       branchName: payload.branchName,
-      commitResult
-    });
-
-    return this.service.buildExecutionResult(
-      scopedTicket,
-      payload.branchName,
-      payload.commitMessage,
-      {
-        ...pullRequest,
-        title: payload.pullRequestTitle || pullRequest.title
-      },
-      {
+      startSha: payload.startSha,
+      commitSha: commitResult?.commitSha ?? "",
+      commitMessage: payload.commitMessage,
+      title: payload.pullRequestTitle,
+      description: payload.pullRequestDescription,
+      extras: {
         ...implementationExtras,
         ...diffExtras,
-        ...(commitResult?.committedPaths ? { committedPaths: commitResult.committedPaths } : {}),
-        ...ticketCommentExtras
+        ...(commitResult?.committedPaths ? { committedPaths: commitResult.committedPaths } : {})
       }
+    };
+    if (executionMode === "real") {
+      await this.publications?.save(publication);
+      state.committed = true;
+    }
+    const result = await this.publish(publication, { executionMode });
+    await this.resetTicketWorkspace(scopedTicket, { branchName: payload.branchName }, executionMode);
+    return result;
+  }
+
+  /** Somebody worked in Exodia's worktree: the commits are not lost, but have to be fetched from there. */
+  warnAboutBackup(checkout, ticket = null) {
+    if (checkout?.backupRef) {
+      this.logger?.warn?.("The worktree had commits that were never pushed, they are kept in a backup ref", {
+        ticketKey: ticket?.key ?? "",
+        backupRef: checkout.backupRef
+      });
+    }
+  }
+
+  /** Pushes the commit and opens its pull request. With `resume` either may have happened already. */
+  async publish(publication, { executionMode = "real", resume = false } = {}) {
+    const { ticket, branchName, commitSha, startSha } = publication;
+    await this.bitbucketAdapter.pushBranch?.(ticket, branchName, {
+      commitSha,
+      startSha,
+      allowedPaths: this.resolveAllowedCommitPaths(ticket),
+      resume
+    });
+
+    const existing = resume ? await this.bitbucketAdapter.findOpenPullRequest?.(ticket, branchName) : null;
+    const pullRequest =
+      existing ??
+      (await this.bitbucketAdapter.openPullRequest(ticket, branchName, { commitSha }, { description: publication.description }));
+    if (executionMode === "real" && !pullRequest?.link) {
+      return this.service.buildPlannedResult(ticket, "failed", "pull request creation did not return a URL", {
+        ...publication.extras,
+        retryable: true
+      });
+    }
+
+    if (executionMode === "real") {
+      await this.publications?.markPublished(publication);
+    }
+    const ticketCommentExtras = await this.postPullRequestTicketComment(ticket, pullRequest, {
+      branchName,
+      commitResult: { commitSha }
+    });
+    return this.service.buildExecutionResult(
+      ticket,
+      branchName,
+      publication.commitMessage,
+      { ...pullRequest, title: publication.title || pullRequest.title },
+      { ...publication.extras, ...ticketCommentExtras }
     );
+  }
+
+  /** Finishes what an earlier run committed but could not publish. Costs nothing. */
+  async resumePublication(publication) {
+    return this.publish(publication, { resume: true });
   }
 }

@@ -1,19 +1,40 @@
-import { realpath } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { realpath, rm } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { isInsidePaths, listChangedPaths, runGit } from "../process/run-git.js";
 
-const execFileAsync = promisify(execFile);
 const exodiaRepositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const worktreeActions = new Set([
+  "inspectWorktree",
+  "prepareWorktree",
+  "createBranch",
+  "checkoutPullRequestBranch",
+  "checkoutBranch",
+  "createCommit",
+  "pushBranch",
+  "resetWorkspace",
+  "stashInterruptedWork"
+]);
+const maxBranchSuffix = 50;
+const lockPollMs = 200;
+const defaultStaleLockWaitMs = 5000;
 
-async function runGit(workspaceRoot, args, { raw = false } = {}) {
-  const { stdout } = await execFileAsync("git", args, {
-    cwd: workspaceRoot,
-    windowsHide: true,
-    maxBuffer: 10 * 1024 * 1024
-  });
-  return raw ? stdout : stdout.trim();
+function gitError(code, message, cause) {
+  const error = new Error(message, cause ? { cause } : undefined);
+  error.code = code;
+  return error;
+}
+
+/** Runs a command that talks to the remote, so that the caller can tell an outage from a problem of the ticket. */
+async function runRemoteGit(workspaceRoot, args, options) {
+  try {
+    return await runGit(workspaceRoot, args, options);
+  } catch (error) {
+    const rejected = args[0] === "push" && /\[(?:remote )?rejected\]/.test(`${error.stderr ?? ""}`);
+    throw gitError(rejected ? "GIT_PUSH_REJECTED" : "GIT_REMOTE_FAILED", error.message, error);
+  }
 }
 
 function requireWorkspaceRoot(payload, action) {
@@ -53,28 +74,11 @@ async function assertTicketWorktree(workspaceRoot) {
 async function assertCleanWorktree(workspaceRoot) {
   const status = await runGit(workspaceRoot, ["status", "--porcelain", "--untracked-files=all"]);
   if (status) {
-    throw new Error(
+    throw gitError(
+      "GIT_WORKTREE_DIRTY",
       `Ticket worktree ${workspaceRoot} has uncommitted changes; aborting before touching it`
     );
   }
-}
-
-export function parsePorcelainZ(output) {
-  const tokens = `${output ?? ""}`.split("\0").filter(Boolean);
-  const paths = [];
-  for (let index = 0; index < tokens.length; index += 1) {
-    const entry = tokens[index];
-    const status = entry.slice(0, 2);
-    paths.push(entry.slice(3));
-    if (status[0] === "R" || status[0] === "C") {
-      index += 1;
-      if (tokens[index]) {
-        paths.push(tokens[index]);
-      }
-    }
-  }
-
-  return [...new Set(paths.map((entry) => entry.replace(/\\/g, "/")))];
 }
 
 function normalizeAllowedPaths(values) {
@@ -83,8 +87,90 @@ function normalizeAllowedPaths(values) {
     .filter((value) => value && !value.startsWith("/") && !value.split("/").includes(".."));
 }
 
-function isAllowedPath(entry, allowedPaths) {
-  return allowedPaths.some((prefix) => entry === prefix || entry.startsWith(`${prefix}/`));
+function requireCommit(value, label) {
+  const commit = `${value ?? ""}`.trim();
+  if (commit && !/^[0-9a-f]{7,64}$/i.test(commit)) {
+    throw new Error(`Bitbucket bridge received an invalid ${label}: "${commit}"`);
+  }
+  return commit;
+}
+
+async function resolveCommit(workspaceRoot, revision) {
+  return runGit(workspaceRoot, ["rev-parse", "--verify", "--quiet", `${revision}^{commit}`]).catch(() => "");
+}
+
+async function readCurrentBranch(workspaceRoot) {
+  return runGit(workspaceRoot, ["rev-parse", "--abbrev-ref", "HEAD"]);
+}
+
+/** Commits Exodia did not make were not seen by any check: they are neither built upon nor pushed. */
+async function assertHead(workspaceRoot, { branchName, expectedHead }) {
+  const [head, currentBranch] = await Promise.all([
+    resolveCommit(workspaceRoot, "HEAD"),
+    readCurrentBranch(workspaceRoot)
+  ]);
+  if (head !== expectedHead || currentBranch !== branchName) {
+    throw gitError(
+      "GIT_UNEXPECTED_COMMITS",
+      `the branch moved during the work: expected ${branchName} at ${expectedHead.slice(0, 12)}, found ${currentBranch} at ${head.slice(0, 12)}`
+    );
+  }
+}
+
+async function fetchBranch(workspaceRoot, branchName) {
+  await runRemoteGit(workspaceRoot, [
+    "fetch",
+    "origin",
+    `+refs/heads/${branchName}:refs/remotes/origin/${branchName}`
+  ]);
+}
+
+/** Commits of `revision` that `knownRefs` do not contain stay reachable through a ref of Exodia. */
+async function backUpCommits(workspaceRoot, revision, name, knownRefs) {
+  if (!(await resolveCommit(workspaceRoot, revision))) {
+    return "";
+  }
+  const unknown = await runGit(workspaceRoot, ["rev-list", "--max-count=1", revision, "--not", ...knownRefs]);
+  if (!unknown) {
+    return "";
+  }
+
+  const backupRef = `refs/exodia/backup/${name}-${new Date().toISOString().replace(/[^0-9]/g, "")}`;
+  await runGit(workspaceRoot, ["update-ref", backupRef, unknown]);
+  return backupRef;
+}
+
+/** Exodia leaves the worktree without a branch, and a commit somebody makes there belongs to none. */
+async function backUpDetachedCommits(workspaceRoot) {
+  return (await readCurrentBranch(workspaceRoot)) === "HEAD"
+    ? backUpCommits(workspaceRoot, "HEAD", "detached", ["--branches", "--tags", "--remotes", "--glob=refs/exodia/backup/*"])
+    : "";
+}
+
+async function checkOutFrom(workspaceRoot, branchName, startPoint) {
+  const detachedRef = await backUpDetachedCommits(workspaceRoot);
+  // checkout -B moves a branch of that name, whatever is on it.
+  const branchRef = await backUpCommits(workspaceRoot, `refs/heads/${branchName}`, branchName, ["--remotes=origin"]);
+  const backupRef = [detachedRef, branchRef].filter(Boolean).join(", ");
+  await runGit(workspaceRoot, ["checkout", "--no-track", "-B", branchName, startPoint]);
+  return {
+    branchName,
+    commitSha: await resolveCommit(workspaceRoot, "HEAD"),
+    ...(backupRef ? { backupRef } : {})
+  };
+}
+
+/** The branch of an earlier pull request may still be there: its name is not reused. */
+async function findFreeBranchName(workspaceRoot, branchName) {
+  const listed = await runRemoteGit(workspaceRoot, ["ls-remote", "--heads", "origin", `refs/heads/${branchName}*`]);
+  const taken = new Set(listed.split(/\r?\n/).map((line) => line.split("\t")[1]));
+  for (let suffix = 1; suffix <= maxBranchSuffix; suffix += 1) {
+    const candidate = suffix === 1 ? branchName : `${branchName}-${suffix}`;
+    if (!taken.has(`refs/heads/${candidate}`)) {
+      return candidate;
+    }
+  }
+  throw new Error(`Too many branches named ${branchName} on the remote`);
 }
 
 async function commitAllowedChanges(workspaceRoot, payload) {
@@ -93,121 +179,201 @@ async function commitAllowedChanges(workspaceRoot, payload) {
     throw new Error("createCommit requires a non-empty allowedPaths list; refusing to stage the whole worktree");
   }
 
-  const changedPaths = parsePorcelainZ(
-    await runGit(workspaceRoot, ["status", "--porcelain", "-z", "--untracked-files=all"], { raw: true })
-  );
-  const committedPaths = changedPaths.filter((entry) => isAllowedPath(entry, allowedPaths));
-  const ignoredPaths = changedPaths.filter((entry) => !isAllowedPath(entry, allowedPaths));
+  const expectedHead = requireCommit(payload.expectedHead, "expected commit");
+  if (expectedHead) {
+    await assertHead(workspaceRoot, { branchName: payload.branchName, expectedHead });
+  }
+  // Whatever tests or tools staged on their own is taken out first: only the paths below are committed.
+  await runGit(workspaceRoot, ["reset", "--quiet"]);
+  const changedPaths = await listChangedPaths(workspaceRoot);
+  const ignoredPaths = changedPaths.filter((entry) => !isInsidePaths(entry, allowedPaths));
+  const pathsToStage = changedPaths.filter((entry) => isInsidePaths(entry, allowedPaths));
 
-  if (committedPaths.length > 0) {
-    await runGit(workspaceRoot, ["add", "-A", "--", ...committedPaths]);
+  if (pathsToStage.length > 0) {
+    await runGit(workspaceRoot, ["--literal-pathspecs", "add", "-A", "--", ...pathsToStage]);
   }
 
-  const staged = await runGit(workspaceRoot, ["diff", "--cached", "--name-only"]);
-  if (!staged) {
+  const committedPaths = (
+    await runGit(workspaceRoot, ["diff", "--cached", "--name-only", "--no-renames", "-z"], { raw: true })
+  )
+    .split("\0")
+    .filter(Boolean);
+  if (committedPaths.length === 0) {
     return {
-      commitSha: await runGit(workspaceRoot, ["rev-parse", "HEAD"]),
+      commitSha: await resolveCommit(workspaceRoot, "HEAD"),
       skipped: true,
       committedPaths: [],
       ignoredPaths
     };
   }
+  assertInsideAllowlist(committedPaths, allowedPaths);
 
-  await runGit(workspaceRoot, ["commit", "-m", `${payload.commitMessage ?? ""}`]);
+  await runGit(workspaceRoot, ["commit", "-m", `${payload.commitMessage ?? ""}`], { hooks: payload.runGitHooks === true });
   return {
-    commitSha: await runGit(workspaceRoot, ["rev-parse", "HEAD"]),
+    commitSha: await resolveCommit(workspaceRoot, "HEAD"),
     committedPaths,
     ignoredPaths
   };
 }
 
+function assertInsideAllowlist(paths, allowedPaths) {
+  const outside = paths.filter((entry) => !isInsidePaths(entry, allowedPaths));
+  if (outside.length > 0) {
+    throw gitError("GIT_PATHS_OUTSIDE_ALLOWLIST", `changed paths outside allowlist: ${outside.join(", ")}`);
+  }
+}
+
+/** The last guard: whatever happened before, only one commit inside the allowed paths leaves the machine. */
+async function assertPushable(workspaceRoot, { commitSha, startSha, allowedPaths }) {
+  const parent = await resolveCommit(workspaceRoot, `${commitSha}^`);
+  if (parent !== startSha) {
+    throw gitError("GIT_UNEXPECTED_COMMITS", `commit ${commitSha.slice(0, 12)} does not follow ${startSha.slice(0, 12)}`);
+  }
+  const changed = await runGit(
+    workspaceRoot,
+    ["diff", "--name-only", "--no-renames", "-z", `${startSha}..${commitSha}`],
+    { raw: true }
+  );
+  assertInsideAllowlist(changed.split("\0").filter(Boolean), normalizeAllowedPaths(allowedPaths));
+}
+
+async function pushBranch(workspaceRoot, payload) {
+  const branchName = requireRefName(payload.branchName, "branch name");
+  const commitSha = requireCommit(payload.commitSha, "commit");
+  const startSha = requireCommit(payload.startSha, "start commit");
+  const hooks = payload.runGitHooks === true;
+  if (!commitSha) {
+    await runRemoteGit(workspaceRoot, ["push", "-u", "origin", branchName], { hooks });
+    return { branchName, pushed: true };
+  }
+
+  if (startSha) {
+    await assertPushable(workspaceRoot, { commitSha, startSha, allowedPaths: payload.allowedPaths });
+  }
+  if (payload.resume === true && (await isOnRemote(workspaceRoot, branchName, commitSha))) {
+    return { branchName, pushed: true, commitSha, alreadyPushed: true };
+  }
+  await runRemoteGit(workspaceRoot, ["push", "origin", `${commitSha}:refs/heads/${branchName}`], { hooks });
+  return { branchName, pushed: true, commitSha };
+}
+
+/** An earlier push may have arrived although nobody was left to hear about it. */
+async function isOnRemote(workspaceRoot, branchName, commitSha) {
+  const listed = await runRemoteGit(workspaceRoot, ["ls-remote", "--heads", "origin", `refs/heads/${branchName}`]);
+  if (!listed) {
+    return false;
+  }
+  await fetchBranch(workspaceRoot, branchName);
+  return runGit(workspaceRoot, ["merge-base", "--is-ancestor", commitSha, `refs/remotes/origin/${branchName}`]).then(
+    () => true,
+    () => false
+  );
+}
+
+/** Only for the run that recovers a dead one: a git process that was killed leaves its lock behind. */
+async function removeStaleIndexLock(workspaceRoot, waitMs) {
+  const lockFile = path.resolve(workspaceRoot, await runGit(workspaceRoot, ["rev-parse", "--git-path", "index.lock"]));
+  const deadline = Date.now() + waitMs;
+  // A git command of the dead run may still be at work: it gets the time to finish.
+  while (existsSync(lockFile)) {
+    if (Date.now() >= deadline) {
+      await rm(lockFile, { force: true });
+      return true;
+    }
+    await delay(lockPollMs);
+  }
+  return false;
+}
+
+async function stashInterruptedWork(workspaceRoot, payload) {
+  // A run that died while it prepared the worktree had no branch of its own yet.
+  const branchName = payload.checkedOut && !payload.branchName ? "" : requireRefName(payload.branchName, "branch name");
+  const removedLock = await removeStaleIndexLock(workspaceRoot, Number(payload.staleLockWaitMs ?? defaultStaleLockWaitMs));
+  const currentBranch = await readCurrentBranch(workspaceRoot);
+  // Before the first checkout only the ticket branch is surely Exodia's; after it, also where it came from.
+  const ownBranches = [branchName, ...(payload.checkedOut ? ["HEAD", payload.previousBranch] : [])];
+  const dirty = (await listChangedPaths(workspaceRoot)).length > 0;
+  if (!dirty || !ownBranches.filter(Boolean).includes(currentBranch)) {
+    return { stashed: false, currentBranch, dirty, removedLock };
+  }
+
+  // Kept in the stash instead of deleted: someone may have edited the files after the interruption.
+  await runGit(workspaceRoot, ["stash", "push", "--include-untracked", "-m", `exodia: interrupted work on ${branchName || currentBranch}`]);
+  return { stashed: true, currentBranch, dirty: false, removedLock };
+}
+
 export async function handleGitWorktreeAction(action, payload) {
-  if (action === "createBranch") {
-    const workspaceRoot = requireWorkspaceRoot(payload, action);
-    const branchName = requireRefName(payload.branchName, "branch name");
-    const baseBranch = requireRefName(payload.baseBranch, "base branch");
-    await assertTicketWorktree(workspaceRoot);
+  if (!worktreeActions.has(action)) {
+    return undefined;
+  }
+
+  const workspaceRoot = requireWorkspaceRoot(payload, action);
+  await assertTicketWorktree(workspaceRoot);
+
+  if (action === "inspectWorktree") {
     await assertCleanWorktree(workspaceRoot);
-    await runGit(workspaceRoot, ["fetch", "origin", baseBranch]);
-    await runGit(workspaceRoot, ["checkout", "-B", branchName, `origin/${baseBranch}`]);
-    return {
-      branchName,
-      baseBranch
-    };
+    return { currentBranch: await readCurrentBranch(workspaceRoot) };
+  }
+
+  if (action === "prepareWorktree") {
+    const baseBranch = requireRefName(payload.baseBranch, "base branch");
+    await assertCleanWorktree(workspaceRoot);
+    await fetchBranch(workspaceRoot, baseBranch);
+    const backupRef = await backUpDetachedCommits(workspaceRoot);
+    // Detached, so that no local branch of a person is moved.
+    await runGit(workspaceRoot, ["checkout", "--detach", `refs/remotes/origin/${baseBranch}`]);
+    return { baseBranch, commitSha: await resolveCommit(workspaceRoot, "HEAD"), ...(backupRef ? { backupRef } : {}) };
+  }
+
+  if (action === "createBranch") {
+    const requestedName = requireRefName(payload.branchName, "branch name");
+    const baseBranch = requireRefName(payload.baseBranch, "base branch");
+    await assertCleanWorktree(workspaceRoot);
+    await fetchBranch(workspaceRoot, baseBranch);
+    const branchName = payload.avoidExisting ? await findFreeBranchName(workspaceRoot, requestedName) : requestedName;
+    return { baseBranch, ...(await checkOutFrom(workspaceRoot, branchName, `refs/remotes/origin/${baseBranch}`)) };
   }
 
   if (action === "checkoutPullRequestBranch") {
-    const workspaceRoot = requireWorkspaceRoot(payload, action);
     const branchName = requireRefName(payload.branchName, "branch name");
     const baseBranch = requireRefName(payload.baseBranch, "base branch");
     if (branchName === baseBranch) {
       throw new Error(`Refusing to work on the base branch ${baseBranch} as a pull request branch`);
     }
-    await assertTicketWorktree(workspaceRoot);
     await assertCleanWorktree(workspaceRoot);
     // The remote branch is the truth: a reviewer may have pushed to it since the last round.
-    await runGit(workspaceRoot, ["fetch", "origin", `+refs/heads/${branchName}:refs/remotes/origin/${branchName}`]);
-    await runGit(workspaceRoot, ["checkout", "-B", branchName, `origin/${branchName}`]);
-    return {
-      branchName,
-      commitSha: await runGit(workspaceRoot, ["rev-parse", "HEAD"])
-    };
+    await fetchBranch(workspaceRoot, branchName);
+    return checkOutFrom(workspaceRoot, branchName, `refs/remotes/origin/${branchName}`);
   }
 
   if (action === "stashInterruptedWork") {
-    const workspaceRoot = requireWorkspaceRoot(payload, action);
-    const branchName = requireRefName(payload.branchName, "branch name");
-    await assertTicketWorktree(workspaceRoot);
-    const currentBranch = await runGit(workspaceRoot, ["rev-parse", "--abbrev-ref", "HEAD"]);
-    const status = await runGit(workspaceRoot, ["status", "--porcelain", "--untracked-files=all"]);
-    if (currentBranch !== branchName || !status) {
-      return { stashed: false, currentBranch };
-    }
-
-    // Kept in the stash instead of deleted: someone may have edited the files after the interruption.
-    await runGit(workspaceRoot, ["stash", "push", "--include-untracked", "-m", `exodia: interrupted work on ${branchName}`]);
-    return { stashed: true, currentBranch };
+    return stashInterruptedWork(workspaceRoot, payload);
   }
 
   if (action === "checkoutBranch") {
-    const workspaceRoot = requireWorkspaceRoot(payload, action);
     const branchName = requireRefName(payload.branchName, "branch name");
-    await assertTicketWorktree(workspaceRoot);
     await assertCleanWorktree(workspaceRoot);
     await runGit(workspaceRoot, ["checkout", branchName]);
-    return {
-      branchName,
-      workspaceRoot
-    };
+    return { branchName, workspaceRoot };
   }
 
   if (action === "createCommit") {
-    const workspaceRoot = requireWorkspaceRoot(payload, action);
-    await assertTicketWorktree(workspaceRoot);
     return commitAllowedChanges(workspaceRoot, payload);
   }
 
   if (action === "resetWorkspace") {
-    const workspaceRoot = requireWorkspaceRoot(payload, action);
-    await assertTicketWorktree(workspaceRoot);
-    await runGit(workspaceRoot, ["reset", "--hard"]);
-    await runGit(workspaceRoot, ["clean", "-fd"]);
-    return {
-      workspaceRoot,
-      reset: true
-    };
+    const commitSha = requireCommit(payload.commitSha, "commit");
+    // Only the ticket branch goes back to where it started: a branch of a person is never moved.
+    const movesBranch = commitSha && (await readCurrentBranch(workspaceRoot)) === payload.branchName;
+    await runGit(workspaceRoot, ["reset", "--hard", ...(movesBranch ? [commitSha] : [])]);
+    // Twice -f: a repository created by a test run would otherwise stay and keep the worktree dirty.
+    await runGit(workspaceRoot, ["clean", "-ffd"]);
+    if (payload.baseBranch) {
+      const baseBranch = requireRefName(payload.baseBranch, "base branch");
+      await runGit(workspaceRoot, ["checkout", "--detach", `refs/remotes/origin/${baseBranch}`]);
+    }
+    return { workspaceRoot, reset: true };
   }
 
-  if (action === "pushBranch") {
-    const workspaceRoot = requireWorkspaceRoot(payload, action);
-    const branchName = requireRefName(payload.branchName, "branch name");
-    await assertTicketWorktree(workspaceRoot);
-    await runGit(workspaceRoot, ["push", "-u", "origin", branchName]);
-    return {
-      branchName,
-      pushed: true
-    };
-  }
-
-  return undefined;
+  return pushBranch(workspaceRoot, payload);
 }

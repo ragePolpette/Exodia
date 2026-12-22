@@ -88,73 +88,57 @@ export class McpBitbucketAdapter {
     return buildBranchName(ticket);
   }
 
-  async createBranch(ticket, branchName) {
+  /** The worktree actions: git commands of the bridge, no call to the Bitbucket server. */
+  requestWorktree(operation, payload) {
     return this.client.request({
       server: this.server,
-      action: this.resolveOperation("createBranch", "createBranch"),
+      action: this.resolveOperation(operation, operation),
       payload: {
         repository: this.repository,
-        project: this.project,
         workspaceRoot: this.workspaceRoot,
-        baseBranch: this.baseBranch,
-        branchName,
-        ticket
+        ...(this.options.runGitHooks === true ? { runGitHooks: true } : {}),
+        ...payload
       }
+    });
+  }
+
+  /** Refuses a worktree with changes in it. Otherwise returns { currentBranch }. */
+  async inspectWorktree() {
+    return this.requestWorktree("inspectWorktree", {});
+  }
+
+  /** Puts the worktree on the current state of the base branch, before anyone reads the code. */
+  async prepareWorktree() {
+    return this.requestWorktree("prepareWorktree", { baseBranch: this.baseBranch });
+  }
+
+  /** Returns the branch really created: `avoidExisting` picks another name when the remote has this one. */
+  async createBranch(ticket, branchName, { avoidExisting = false } = {}) {
+    return this.requestWorktree("createBranch", {
+      project: this.project,
+      baseBranch: this.baseBranch,
+      branchName,
+      avoidExisting,
+      ticket
     });
   }
 
   async checkoutBranch(ticket, branchName) {
-    return this.client.request({
-      server: this.server,
-      action: this.resolveOperation("checkoutBranch", "checkoutBranch"),
-      payload: {
-        repository: this.repository,
-        workspaceRoot: this.workspaceRoot,
-        branchName,
-        ticket
-      }
-    });
+    return this.requestWorktree("checkoutBranch", { branchName, ticket });
   }
 
-  async createCommit(ticket, branchName, commitMessage, { allowedPaths = [] } = {}) {
-    return this.client.request({
-      server: this.server,
-      action: this.resolveOperation("createCommit", "createCommit"),
-      payload: {
-        repository: this.repository,
-        workspaceRoot: this.workspaceRoot,
-        branchName,
-        commitMessage,
-        allowedPaths,
-        ticket
-      }
-    });
+  async createCommit(ticket, branchName, commitMessage, { allowedPaths = [], expectedHead = "" } = {}) {
+    return this.requestWorktree("createCommit", { branchName, commitMessage, allowedPaths, expectedHead, ticket });
   }
 
-  async resetWorkspace(ticket, branchName) {
-    return this.client.request({
-      server: this.server,
-      action: this.resolveOperation("resetWorkspace", "resetWorkspace"),
-      payload: {
-        repository: this.repository,
-        workspaceRoot: this.workspaceRoot,
-        branchName,
-        ticket
-      }
-    });
+  /** Drops what is left of the work and leaves the branch: back to `commitSha`, then to the base branch. */
+  async resetWorkspace(ticket, branchName, { commitSha = "" } = {}) {
+    return this.requestWorktree("resetWorkspace", { branchName, commitSha, baseBranch: this.baseBranch, ticket });
   }
 
-  async pushBranch(ticket, branchName) {
-    return this.client.request({
-      server: this.server,
-      action: this.resolveOperation("pushBranch", "pushBranch"),
-      payload: {
-        repository: this.repository,
-        workspaceRoot: this.workspaceRoot,
-        branchName,
-        ticket
-      }
-    });
+  /** `resume` accepts that the commit may be on the remote already. */
+  async pushBranch(ticket, branchName, { commitSha = "", startSha = "", allowedPaths = [], resume = false } = {}) {
+    return this.requestWorktree("pushBranch", { branchName, commitSha, startSha, allowedPaths, resume, ticket });
   }
 
   async openPullRequest(ticket, branchName, commitResult, options = {}) {
@@ -242,25 +226,11 @@ export class McpBitbucketAdapter {
   }
 
   async checkoutPullRequestBranch(ticket, branchName) {
-    return this.client.request({
-      server: this.server,
-      action: this.resolveOperation("checkoutPullRequestBranch", "checkoutPullRequestBranch"),
-      payload: {
-        repository: this.repository,
-        workspaceRoot: this.workspaceRoot,
-        baseBranch: this.baseBranch,
-        branchName,
-        ticket
-      }
-    });
+    return this.requestWorktree("checkoutPullRequestBranch", { baseBranch: this.baseBranch, branchName, ticket });
   }
 
-  async stashInterruptedWork(branchName) {
-    return this.client.request({
-      server: this.server,
-      action: this.resolveOperation("stashInterruptedWork", "stashInterruptedWork"),
-      payload: { repository: this.repository, workspaceRoot: this.workspaceRoot, branchName }
-    });
+  async stashInterruptedWork(branchName, { checkedOut = false, previousBranch = "" } = {}) {
+    return this.requestWorktree("stashInterruptedWork", { branchName, checkedOut, previousBranch });
   }
 
   async assertNoMergePolicy() {

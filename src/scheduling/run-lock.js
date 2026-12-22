@@ -1,11 +1,17 @@
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
-import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { link, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { describeCurrentProcess, isHolderGone } from "./process-liveness.js";
+import { describeCurrentProcess, isHolderGone, isOwnRecord } from "./process-liveness.js";
 
 export const runLockHeldCode = "RUN_LOCK_HELD";
-const heldLocks = new Map();
+const heldLocks = new Set();
+
+// The locks written by this process, from before they appear on disk until they are gone.
+const ownTokens = new Set();
+
+// A lock is complete from its first moment. One that cannot be read after this time is damaged.
+const unreadableLockMs = 10000;
 
 function buildHeldError(lockFile, cause) {
   const error = new Error(`Another run is already holding the lock file: ${lockFile}`, { cause });
@@ -41,18 +47,41 @@ async function removeStaleLock(lockFile, staleContent) {
   return true;
 }
 
+/** Appears with its content, so that no other run can find it empty. */
 async function createLock(lockFile, content) {
-  const handle = await open(lockFile, "wx");
+  const draft = `${lockFile}.new-${randomUUID()}`;
+  await writeFile(draft, content, "utf8");
   try {
-    await handle.writeFile(content, "utf8");
+    await link(draft, lockFile);
+  } catch (error) {
+    if (error?.code === "EEXIST") {
+      throw error;
+    }
+    // Some file systems have no hard links.
+    const handle = await open(lockFile, "wx");
+    try {
+      await handle.writeFile(content, "utf8");
+    } finally {
+      await handle.close();
+    }
   } finally {
-    await handle.close();
+    await rm(draft, { force: true });
   }
+}
+
+async function isStale(lockFile, holder) {
+  if (!holder) {
+    const { mtimeMs } = await stat(lockFile).catch(() => ({ mtimeMs: Date.now() }));
+    return mtimeMs + unreadableLockMs < Date.now();
+  }
+  // With this pid but not held here: written by a dead process whose pid this one got.
+  return isOwnRecord(holder) ? !ownTokens.has(holder.token) : isHolderGone(holder);
 }
 
 async function acquire(lockFile, content, onStaleLock) {
   try {
     await createLock(lockFile, content);
+    heldLocks.add(lockFile);
     return;
   } catch (error) {
     if (error?.code !== "EEXIST") {
@@ -61,7 +90,7 @@ async function acquire(lockFile, content, onStaleLock) {
 
     const existing = await readFile(lockFile, "utf8").catch(() => "");
     const holder = parseHolder(existing);
-    if (!isHolderGone(holder) || !(await removeStaleLock(lockFile, existing))) {
+    if (!(await isStale(lockFile, holder)) || !(await removeStaleLock(lockFile, existing))) {
       throw buildHeldError(lockFile, error);
     }
     onStaleLock?.(holder);
@@ -69,6 +98,7 @@ async function acquire(lockFile, content, onStaleLock) {
 
   try {
     await createLock(lockFile, content);
+    heldLocks.add(lockFile);
   } catch (error) {
     throw error?.code === "EEXIST" ? buildHeldError(lockFile, error) : error;
   }
@@ -78,21 +108,24 @@ async function acquire(lockFile, content, onStaleLock) {
 export async function withRunLock(lockFile, callback, { onStaleLock } = {}) {
   const resolvedLockFile = path.resolve(lockFile);
   await mkdir(path.dirname(resolvedLockFile), { recursive: true });
-  const content = JSON.stringify({ ...describeCurrentProcess(), token: randomUUID() }, null, 2);
-  await acquire(resolvedLockFile, content, onStaleLock);
-  heldLocks.set(resolvedLockFile, content);
-
+  const token = randomUUID();
+  ownTokens.add(token);
   try {
-    return await callback();
+    await acquire(resolvedLockFile, JSON.stringify({ ...describeCurrentProcess(), token }, null, 2), onStaleLock);
+    try {
+      return await callback();
+    } finally {
+      heldLocks.delete(resolvedLockFile);
+      await rm(resolvedLockFile, { force: true }).catch(() => {});
+    }
   } finally {
-    heldLocks.delete(resolvedLockFile);
-    await rm(resolvedLockFile, { force: true }).catch(() => {});
+    ownTokens.delete(token);
   }
 }
 
 /** Last resort for a forced exit, where the pending callback can no longer reach its finally block. */
 export function releaseHeldLocksSync() {
-  for (const lockFile of heldLocks.keys()) {
+  for (const lockFile of heldLocks) {
     rmSync(lockFile, { force: true });
   }
   heldLocks.clear();

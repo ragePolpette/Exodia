@@ -1,5 +1,5 @@
 import { isRuntimeUnavailableCode } from "../agent-runtime/runtime-diagnostics.js";
-import { isRunStoppedError } from "../agent-runtime/runtime-usage-ledger.js";
+import { isRunStoppedError, runCancelledCode } from "../agent-runtime/runtime-usage-ledger.js";
 import { buildWorktreeKey } from "../memory/worktree-claim.js";
 import { redactText } from "../security/redaction.js";
 import { buildReviewFeedback } from "./pull-request-feedback.js";
@@ -15,15 +15,20 @@ function outcome(status, reason, extras = {}) {
  * its verification, preflight, diff gate, path policy, allowlisted commit and a plain push.
  *
  * Results: `updated` (pushed), `needs_human` (nothing was pushed, a person must decide), `retry`
- * (Exodia's own problem, the round counts), `deferred` (nothing was tried, the round does not count).
+ * (Exodia's own problem, the round counts), `deferred` (nothing was paid, the round does not count).
  */
 export class PullRequestRound {
   constructor({ services, config, logger }) {
     this.executionAgent = services.executionAgent;
     this.agentRuntime = services.agentRuntime;
     this.bitbucketAdapter = services.adapters.bitbucket;
+    this.publications = services.publications;
     this.config = config;
     this.logger = logger;
+  }
+
+  spentOn(ticketKey) {
+    return this.agentRuntime.usageLedger.summary().byTicket[ticketKey]?.costUsd ?? 0;
   }
 
   async run({ item, record, pullRequest, feedback, round, onStarted }) {
@@ -45,8 +50,11 @@ export class PullRequestRound {
       return outcome("needs_human", `path policy denies all changes: no allowedPathPrefixesByRepo entry for ${ticket.repoTarget}`);
     }
 
+    const spentBefore = this.spentOn(ticket.key);
+    // A round that was paid for counts, whatever stopped it; otherwise it could be repeated without end.
+    const postponedStatus = () => (this.spentOn(ticket.key) > spentBefore ? "retry" : "deferred");
     let claim = null;
-    let checkedOut = false;
+    let checkout = null;
     let started = false;
     let pushed = false;
     try {
@@ -61,29 +69,39 @@ export class PullRequestRound {
       }
 
       const failedSteps = await this.readFailedSteps(pullRequest, feedback);
-      await this.bitbucketAdapter.checkoutPullRequestBranch(ticket, branchName);
-      // Only now: a checkout refused because of somebody's changes must not end in a reset.
-      checkedOut = true;
+      const { currentBranch } = await this.bitbucketAdapter.inspectWorktree();
+      await agent.worktreeClaims.markCheckedOut({ previousBranch: currentBranch });
+      // Assigned only now: a checkout refused because of somebody's changes must not end in a reset.
+      checkout = await this.bitbucketAdapter.checkoutPullRequestBranch(ticket, branchName);
+      agent.warnAboutBackup(checkout, ticket);
+      if (feedback.requests.length === 0 && (await this.wasPushedByOthers(ticket.key, checkout.commitSha))) {
+        return outcome("needs_human", "the build fails on a commit Exodia did not make, and no reviewer asked for a change");
+      }
       await onStarted();
       started = true;
       const result = await this.implement({
         ticket,
         record,
         branchName,
+        startSha: checkout.commitSha,
         round,
+        feedback,
         reviewFeedback: buildReviewFeedback({ pullRequest, feedback, failedSteps, round })
       });
       pushed = result.status === "updated";
-      return result;
+      return result.status === "deferred" ? { ...result, status: postponedStatus() } : result;
     } catch (error) {
       if (isRunStoppedError(error)) {
-        return outcome("deferred", error.message, { reasonCode: error.code });
+        // Exodia being switched off is no fault of the round and cannot repeat itself on its own.
+        const status = error.code === runCancelledCode ? "deferred" : postponedStatus();
+        return outcome(status, error.message, { reasonCode: error.code });
       }
       this.logger.error("Pull request follow-up failed", { ticketKey: ticket.key, error: error.message });
       return outcome(started ? "retry" : "deferred", error.message, { reasonCode: "followup_error" });
     } finally {
-      if (checkedOut && !pushed) {
-        await agent.resetTicketWorkspace(ticket, branchName, "real");
+      if (checkout) {
+        // Also after a push: what the tests left behind would stop every later ticket.
+        await agent.resetTicketWorkspace(ticket, { branchName, startSha: pushed ? "" : checkout.commitSha }, "real");
       }
       await agent.worktreeClaims.release(claim);
     }
@@ -102,6 +120,21 @@ export class PullRequestRound {
     return pullRequest.sourceBranch && pullRequest.sourceBranch !== branchName
       ? "the pull request no longer comes from the branch Exodia created"
       : "";
+  }
+
+  /** Not knowing who pushed counts as others: a build that fails is no reason to work on foreign code. */
+  async wasPushedByOthers(ticketKey, commitSha) {
+    return (await this.publications.get(ticketKey))?.commitSha !== commitSha;
+  }
+
+  /** Publishes the commit of a round. With `resume` it may be on the remote already. */
+  async push({ ticket, branchName, commitSha, startSha }, { resume = false } = {}) {
+    await this.bitbucketAdapter.pushBranch(ticket, branchName, {
+      commitSha,
+      startSha,
+      allowedPaths: this.executionAgent.resolveAllowedCommitPaths(ticket),
+      resume
+    });
   }
 
   async readFailedSteps(pullRequest, feedback) {
@@ -123,7 +156,7 @@ export class PullRequestRound {
     }
   }
 
-  async implement({ ticket, record, branchName, round, reviewFeedback }) {
+  async implement({ ticket, record, branchName, startSha, round, feedback, reviewFeedback }) {
     const agent = this.executionAgent;
     const item = {
       ticket,
@@ -140,6 +173,7 @@ export class PullRequestRound {
     const { implementationPrompt, implementationVerificationPrompt } = await agent.buildPrompts();
     const payload = {
       branchName,
+      startSha,
       commitMessage: `fix(${ticket.key}): address review feedback (round ${round})`,
       pullRequestTitle: `[${ticket.key}] ${ticket.summary}`
     };
@@ -169,17 +203,32 @@ export class PullRequestRound {
 
     agent.assertNotStopping();
     const commit = await this.bitbucketAdapter.createCommit(ticket, branchName, payload.commitMessage, {
-      allowedPaths: agent.resolveAllowedCommitPaths(ticket)
+      allowedPaths: agent.resolveAllowedCommitPaths(ticket),
+      expectedHead: startSha
     });
     if (commit?.skipped) {
       return outcome("needs_human", `no change was needed: ${implementation.summary || "no reason given"}`);
     }
 
-    await this.bitbucketAdapter.pushBranch(ticket, branchName);
-    return outcome("updated", implementation.summary, {
+    const result = outcome("updated", implementation.summary, {
       commitSha: commit.commitSha ?? "",
       changedFiles: commit.committedPaths ?? []
     });
+    const publication = {
+      ticketKey: ticket.key,
+      kind: "round",
+      state: "committed",
+      ticket,
+      branchName,
+      startSha,
+      commitSha: result.commitSha,
+      feedback,
+      result
+    };
+    // Written before the push: whoever finds the commit on the remote later knows what it answers.
+    await this.publications.save(publication);
+    await this.push(publication);
+    return result;
   }
 
   describeUnfinished(implementation) {

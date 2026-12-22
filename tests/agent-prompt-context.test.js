@@ -1,8 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 
 import { AgentPromptContextBuilder, resolveWorkspaceRoot } from "../src/agent-runtime/agent-prompt-context.js";
+import { git } from "./helpers/fake-claude.js";
 
 const fixtureRoot = path.resolve("tests", "fixtures", "agent-context");
 const repoRoot = path.join(fixtureRoot, "exodia-repo");
@@ -72,4 +75,40 @@ test("agent prompt context can require target EXODIA", async () => {
     () => builder.loadInstructionFiles(),
     /EXODIA_TARGET_INSTRUCTIONS_MISSING/
   );
+});
+
+test("the target instructions are those of the base branch, or a file the operator keeps out of git", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "exodia-instructions-"));
+  const origin = path.join(root, "origin.git");
+  const worktree = path.join(root, "worktree");
+  await git(root, "init", "-q", "--bare", "-b", "main", origin);
+  await git(root, "clone", "-q", origin, worktree);
+  await git(worktree, "config", "user.name", "Exodia Test");
+  await git(worktree, "config", "user.email", "exodia@example.invalid");
+  await git(worktree, "checkout", "-q", "-B", "main");
+  const instructions = path.join(worktree, "EXODIA.md");
+  const read = async () => {
+    const config = { agentRuntime: { workspaceRoot: worktree }, execution: { baseBranch: "main" } };
+    const { files } = await new AgentPromptContextBuilder(config, { repoRoot }).loadInstructionFiles();
+    return files.find(({ label }) => label === "Target worktree instructions")?.content.trim();
+  };
+  await writeFile(path.join(worktree, ".gitignore"), "");
+  await git(worktree, "add", "-A");
+  await git(worktree, "commit", "-qm", "init");
+  await writeFile(instructions, "only here");
+  assert.equal(await read(), "only here", "no remote base branch to ask");
+  await git(worktree, "push", "-q", "origin", "main");
+  assert.equal(await read(), undefined, "a file that nobody reviewed");
+
+  await writeFile(path.join(worktree, ".git", "info", "exclude"), "EXODIA.md\n");
+  assert.equal(await read(), "only here");
+
+  await writeFile(instructions, "reviewed");
+  await git(worktree, "add", "-f", "EXODIA.md");
+  await git(worktree, "commit", "-qm", "instructions");
+  await git(worktree, "push", "-q", "origin", "main");
+  await git(worktree, "checkout", "-q", "-b", "feat/x");
+  await writeFile(instructions, "by a stranger");
+  await git(worktree, "commit", "-qam", "stranger");
+  assert.equal(await read(), "reviewed");
 });

@@ -23,6 +23,8 @@ export class AgentRuntimeAdapter {
     this.capabilities = this.config.capabilities;
     /** Told about every call before it starts: ({ phase, input }) => Promise. */
     this.onCallStart = null;
+    /** Told about every cost as soon as it is known: ({ ticketKey, costUsd, totalUsd }) => Promise. */
+    this.onUsage = null;
   }
 
   resolveModel() {
@@ -58,9 +60,10 @@ export class AgentRuntimeAdapter {
     this.usageLedger.assertBudget(this.getMetadata(phase));
   }
 
-  recordUsage(phase, input, usage) {
+  async recordUsage(phase, input, usage) {
     const ticketKey = input?.ticket?.key ?? "";
     this.usageLedger.record({ phase, ticketKey, usage });
+    await this.onUsage?.({ ticketKey, costUsd: usage.costUsd ?? 0, totalUsd: this.usageLedger.summary().costUsd });
     this.logger?.info?.("Agent runtime call recorded", { provider: this.provider, phase, ticketKey, ...usage });
   }
 

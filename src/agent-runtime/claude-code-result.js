@@ -1,3 +1,5 @@
+import { classifyApiFailure } from "./runtime-diagnostics.js";
+
 const authenticationPattern = /not logged in|please run \/login|invalid api key|authentication_error|oauth token (?:has )?(?:expired|been revoked)/i;
 
 function finiteNumber(value) {
@@ -77,7 +79,10 @@ function classifyEnvelope(envelope) {
     const unauthenticated = envelope.api_error_status === 401 || authenticationPattern.test(detail);
     return unauthenticated
       ? { code: "AGENT_RUNTIME_NOT_AUTHENTICATED", message: `Claude Code is not signed in (${detail}); ${loginHint}` }
-      : { code: "AGENT_RUNTIME_API_ERROR", message: `Claude Code call failed: ${detail || envelope.subtype || "unknown error"}` };
+      : {
+          code: classifyApiFailure(envelope.api_error_status, detail),
+          message: `Claude Code call failed: ${detail || envelope.subtype || "unknown error"}`
+        };
   }
   if (!envelope.structured_output || typeof envelope.structured_output !== "object") {
     return {

@@ -7,6 +7,7 @@ import { recoverInterruptedWork, runCycle } from "../orchestration/run-cycle.js"
 import { resolveExecutionTrustLevel, resolveRunSettings } from "../orchestration/run-context.js";
 import { logDeprecations } from "../orchestration/run-harness.js";
 import { summarizeQueue, toPublicItems, WorkItemStore } from "../orchestration/work-item-store.js";
+import { killRunningProcessesSync } from "../process/run-process.js";
 import { releaseHeldLocksSync } from "../scheduling/run-lock.js";
 import { createAdminServer } from "./admin-server.js";
 import { CycleScheduler } from "./cycle-scheduler.js";
@@ -22,7 +23,11 @@ function toPublicRun({ id, kind, startedAt, endedAt, status, ticketCount, pullRe
   return { id, kind, startedAt, endedAt, status, ticketCount, pullRequestsOpened, costUsd, error };
 }
 
-/** Reads the admin key and removes it from the environment, which test commands of the target inherit. */
+/**
+ * Reads the admin key and takes it out of the environment, so that no child process inherits it.
+ * On Linux the kernel keeps showing the first environment of a process to other processes of the
+ * same user (/proc/<pid>/environ): code that runs as Exodia's user can still find the key there.
+ */
 export function takeAdminToken(processEnv = process.env) {
   const token = `${processEnv[adminTokenVariable] ?? ""}`.trim();
   delete processEnv[adminTokenVariable];
@@ -46,12 +51,14 @@ export class ExodiaService {
       redaction: config.security?.redaction
     });
     const onError = (error) => this.logger.error("Unexpected error", { error: error.message });
+    // How a cycle ended is told after the state has changed: whoever hears it may ask at once.
+    const endings = [];
     this.scheduler = new CycleScheduler({
       runCycle: () =>
         runCycle({
           config,
           abortSignal: this.abortController.signal,
-          emit,
+          emit: (name, fields) => (name === "cycle.completed" ? endings.push([name, fields]) : emit(name, fields)),
           cycles: this.cycles,
           workItems: this.workItems,
           ...this.overrides
@@ -61,12 +68,14 @@ export class ExodiaService {
       emit,
       onError: (error) => {
         onError(error);
-        emit("cycle.failed", { level: "ERROR", status: "failed", reasonCode: error.code });
-      }
+        endings.push(["cycle.failed", { level: "ERROR", status: "failed", reasonCode: error.code }]);
+      },
+      onIdle: () => endings.splice(0).forEach(([name, fields]) => emit(name, fields))
     });
     this.server = createAdminServer({ control: this, token, onError });
   }
 
+  /** A stop request may come at any moment: nothing new begins after it. */
   async start() {
     const { host, port } = this.config.unattended.http;
     this.server.listen(port, host);
@@ -76,8 +85,12 @@ export class ExodiaService {
       config: this.config,
       cycles: this.cycles,
       workItems: this.workItems,
+      abortSignal: this.abortController.signal,
       ...this.overrides
     }).catch((error) => this.logger.error("Recovery failed, the next cycle tries again", { error: error.message }));
+    if (this.scheduler.stopping) {
+      return this.server.address();
+    }
     this.emit("started", { status: this.settings.dryRun ? "dry_run" : "real" });
     await this.scheduler.start(await this.readLastStart());
     return this.server.address();
@@ -173,42 +186,50 @@ export class ExodiaService {
     }
   }
 
-  /** Resolves when Exodia has stopped, with false if the running cycle did not end in time. */
-  async waitUntilStopped() {
-    const reasonCode = await this.stopRequest.promise;
+  /**
+   * Resolves when Exodia has stopped, with false if the running cycle, or the start itself, did not
+   * end in time. `started` is the promise of start(); the time counts from the request to stop.
+   */
+  async waitUntilStopped(started = Promise.resolve()) {
+    const failedStart = new Promise((_, reject) => started.catch(reject));
+    const reasonCode = await Promise.race([this.stopRequest.promise, failedStart]);
     let deadline;
     const inTime = await Promise.race([
-      this.scheduler.stop().then(() => true),
+      Promise.all([started.catch(() => {}), this.scheduler.stop()]).then(() => true),
       new Promise((resolve) => {
         deadline = setTimeout(() => resolve(false), this.config.unattended.shutdownTimeoutMs);
       })
     ]);
     clearTimeout(deadline);
     if (!inTime) {
-      this.logger.error("The running cycle did not end in time, leaving anyway");
+      this.logger.error("The running work did not end in time, leaving anyway");
+      killRunningProcessesSync();
       releaseHeldLocksSync();
     }
 
-    // The answer to the shutdown request itself may still be on its way.
-    const closed = once(this.server, "close");
-    this.server.close();
-    const cutOff = setTimeout(() => this.server.closeAllConnections(), connectionGraceMs);
-    await closed;
-    clearTimeout(cutOff);
+    if (this.server.listening) {
+      // The answer to the shutdown request itself may still be on its way.
+      const closed = once(this.server, "close");
+      this.server.close();
+      const cutOff = setTimeout(() => this.server.closeAllConnections(), connectionGraceMs);
+      await closed;
+      clearTimeout(cutOff);
+    }
     this.emit("stopped", { level: inTime ? "INFO" : "WARN", status: inTime ? "clean" : "forced", reasonCode });
     return inTime;
   }
 }
 
 /** Runs until it is told to stop. Resolves with the exit code of the process. */
-export async function serve({ config, processEnv = process.env, ...overrides }) {
+export async function serve({ config, token = takeAdminToken(), ...overrides }) {
   const emit = createEventEmitter((line) => process.stdout.write(line));
-  const service = new ExodiaService({ config, token: takeAdminToken(processEnv), emit, ...overrides });
+  const service = new ExodiaService({ config, token, emit, ...overrides });
   let signals = 0;
   for (const signal of stopSignals) {
     process.on(signal, () => {
       signals += 1;
       if (signals > 1) {
+        killRunningProcessesSync();
         releaseHeldLocksSync();
         process.exit(1);
       }
@@ -218,6 +239,5 @@ export async function serve({ config, processEnv = process.env, ...overrides }) 
   // The supervisor that reads the events may go away first; Exodia still has to end cleanly.
   process.stdout.on("error", () => {});
 
-  await service.start();
-  return (await service.waitUntilStopped()) ? 0 : 1;
+  return (await service.waitUntilStopped(service.start())) ? 0 : 1;
 }

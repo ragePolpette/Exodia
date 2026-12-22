@@ -268,7 +268,7 @@
   },
   "followUp": {
     "enabled": true,
-    "allowedReviewers": ["Your Reviewer Display Name"],
+    "allowedReviewers": ["your-reviewer-account-id", "Your Reviewer Display Name"],
     "maxRoundsPerPullRequest": 3
   },
   "unattended": {

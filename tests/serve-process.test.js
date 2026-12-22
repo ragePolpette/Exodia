@@ -3,9 +3,11 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
+import os from "node:os";
+import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
@@ -32,7 +34,7 @@ async function createService(t, options = {}) {
     overrides: { unattended: { http: { port } }, ...options.overrides }
   });
 
-  async function start() {
+  async function start({ untilStarted = true } = {}) {
     const child = spawn(process.execPath, [cli, "serve", "--config", project.configPath], {
       env: { ...process.env, EXODIA_ADMIN_TOKEN: token },
       stdio: ["ignore", "pipe", "pipe"]
@@ -51,7 +53,9 @@ async function createService(t, options = {}) {
         await delay(50);
       }
     };
-    await service.until(() => service.stdout.includes("exodia.started"));
+    if (untilStarted) {
+      await service.until(() => service.stdout.includes("exodia.started"));
+    }
     return service;
   }
 
@@ -86,6 +90,7 @@ test("serve works through a ticket, publishes the contract and is switched off f
   await service.until(() => service.stdout.includes("exodia.cycle.completed"));
 
   const status = await call("GET", "/admin/status");
+  assert.equal(status.state, "idle", "whoever hears that the cycle has ended finds it ended");
   assert.deepEqual(Object.keys(status), [
     "code", "state", "dryRun", "trustLevel", "runtime", "startedAt", "lastCycle", "nextCycleAt", "queue", "approvals",
     "budget", "memory", "counters"
@@ -180,4 +185,31 @@ test("after a hard kill the next start recovers the lock, the claim and the work
   await service.until(() => service.stdout.includes("exodia.cycle.completed"));
   await call("POST", "/admin/shutdown");
   assert.equal((await service.exited).code, 0);
+});
+
+test("a shutdown while Exodia is still starting ends in time and starts nothing", async (t) => {
+  // An llm-memory that accepts the connection and never answers holds up the recovery.
+  const silent = net.createServer(() => {}).listen(0, "127.0.0.1");
+  await once(silent, "listening");
+  t.after(() => silent.close());
+  const { project, start, call } = await createService(t);
+  const configured = JSON.parse(await readFile(project.configPath, "utf8"));
+  configured.unattended.shutdownTimeoutMs = 2000;
+  await writeFile(project.configPath, JSON.stringify(configured));
+  const registry = path.join(project.root, "registry.toml");
+  const silentUrl = `$1http://127.0.0.1:${silent.address().port}/mcp`;
+  await writeFile(registry, (await readFile(registry, "utf8")).replace(/(llm-memory\]\nurl = ")[^"]+/, silentUrl));
+  const journal = { host: os.hostname(), pid: 2 ** 30, worktree: "w", agentId: "exodia:dead", branchName: "feat/x", ticketKey: "WEB-1" };
+  await mkdir(path.dirname(project.config.unattended.activeWorkFile), { recursive: true });
+  await writeFile(project.config.unattended.activeWorkFile, JSON.stringify(journal));
+
+  const service = await start({ untilStarted: false });
+  await service.until(() => call("GET", "/health", {}).then(() => true, () => false));
+  const askedAt = Date.now();
+  assert.equal((await call("POST", "/admin/shutdown")).code, 202);
+  await service.exited;
+
+  assert.ok(Date.now() - askedAt < 10000, "within the time for a shutdown");
+  assert.deepEqual(service.eventNames(), ["exodia.stopped"]);
+  assert.equal(existsSync(project.config.unattended.activeWorkFile), true, "the next start tries again");
 });

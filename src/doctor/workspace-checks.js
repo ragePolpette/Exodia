@@ -1,18 +1,12 @@
-import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import path from "node:path";
-import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
+import { looksLikeAccount } from "../interaction/interaction-contracts.js";
+import { runGit } from "../process/run-git.js";
 import { fail, pass, warn } from "./check-result.js";
 
-const execFileAsync = promisify(execFile);
 const exodiaRepositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-
-async function runGit(cwd, args) {
-  const { stdout } = await execFileAsync("git", args, { cwd, windowsHide: true, maxBuffer: 10 * 1024 * 1024 });
-  return stdout.trim();
-}
 
 async function canonicalPath(value) {
   const resolved = await realpath(value).catch(() => path.resolve(value));
@@ -80,6 +74,7 @@ export function checkExecutionPolicies(config = {}) {
   const isEmpty = (value) => !Array.isArray(value) || value.length === 0;
   const pathPrefixes = Object.values(verification.allowedPathPrefixesByRepo ?? {});
   const needsResponders = interaction.enabled || (workflow.humanApprovalPolicy ?? "skip") !== "skip";
+  const hasNames = (value) => !isEmpty(value) && !value.every(looksLikeAccount);
   const problems = [
     adapters.bitbucket?.kind !== "mcp" && 'adapters.bitbucket.kind must be "mcp"',
     execution.trustLevel !== "mcp-write" && 'execution.trustLevel must be "mcp-write"',
@@ -94,7 +89,11 @@ export function checkExecutionPolicies(config = {}) {
     isEmpty(execution.allowedBaseBranches) && "execution.allowedBaseBranches is empty, any base branch is accepted",
     needsResponders && isEmpty(interaction.allowedResponders) && "interaction.allowedResponders is empty, no human answer will be accepted",
     followUp.enabled && isEmpty(followUp.allowedReviewers) &&
-      "followUp.allowedReviewers is empty, review comments will be ignored (use the display names Bitbucket shows)",
+      "followUp.allowedReviewers is empty, review comments will be ignored (use account ids; display names only if the Bitbucket server sends nothing else)",
+    needsResponders && hasNames(interaction.allowedResponders) &&
+      "interaction.allowedResponders holds a display name (neither an email address nor an account id): where the source sends no account, anybody can take that name and approve work",
+    followUp.enabled && hasNames(followUp.allowedReviewers) &&
+      "followUp.allowedReviewers holds a display name: while the Bitbucket server sends no account ids, anybody who can comment on a pull request can take that name and give Exodia work",
     !agentRuntime.budget?.maxUsdPerRun && "agentRuntime.budget.maxUsdPerRun is 0, spending is not limited"
   ].filter(Boolean);
 

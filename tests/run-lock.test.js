@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -72,13 +72,42 @@ test("the lock of a dead process is recovered once, whoever comes first", async 
   assert.equal(existsSync(file), false);
 });
 
-test("a live or unreadable lock stays where it is", async () => {
-  for (const content of [{ pid: process.pid, host, acquiredAt: now() }, "not json", { pid: deadPid, host: "another-machine" }]) {
+test("a live or freshly unreadable lock stays where it is", async () => {
+  for (const content of [{ pid: process.ppid, host, acquiredAt: now() }, "not json", { pid: deadPid, host: "another-machine" }]) {
     const file = await createLockFile(content);
     const before = await readFile(file, "utf8");
     await assert.rejects(withRunLock(file, async () => assert.fail("must not run")), { code: "RUN_LOCK_HELD" });
     assert.equal(await readFile(file, "utf8"), before);
   }
+});
+
+test("a lock is stale when its pid belongs to someone else by now, or when it stays unreadable", async () => {
+  const oldLock = await createLockFile("");
+  const longAgo = new Date(Date.now() - 60000);
+  await utimes(oldLock, longAgo, longAgo);
+  const files = [
+    oldLock,
+    // Written by a dead process of an earlier container, whose pid this process got.
+    await createLockFile({ pid: process.pid, host, acquiredAt: now(), token: "earlier-life" }),
+    await createLockFile({ pid: process.pid, host, acquiredAt: longAgo.toISOString() })
+  ];
+  for (const file of files) {
+    assert.equal(await withRunLock(file, async () => "ran"), "ran");
+  }
+
+  const holder = { pid: 42, host, acquiredAt: longAgo.toISOString() };
+  const kill = () => true;
+  assert.equal(isHolderGone(holder, { kill, readStart: () => Date.now() }), true, "started after the lock was taken");
+  assert.equal(isHolderGone(holder, { kill, readStart: () => longAgo.getTime() - 1000 }), false);
+  assert.equal(isHolderGone(holder, { kill, readStart: () => NaN }), false, "not known is not gone");
+});
+
+test("a run never takes over the lock of another run of the same process", async () => {
+  const file = await createLockFile();
+  await withRunLock(file, async () => {
+    await assert.rejects(withRunLock(file, async () => assert.fail("must not run")), { code: "RUN_LOCK_HELD" });
+  });
+  assert.equal(existsSync(file), false);
 });
 
 test("only the very process that was recorded is ended", async () => {

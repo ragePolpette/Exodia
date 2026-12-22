@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 
+import { withholdFromGit } from "../process/run-git.js";
 import { handleBitbucketRequest } from "./servers/bitbucket.js";
 import { handleGenericRequest } from "./servers/generic.js";
 import { handleJiraRequest } from "./servers/jira.js";
@@ -8,7 +9,7 @@ import { handleSqlDbRequest } from "./servers/sql-db.js";
 import { normalizeServerAlias, parseServerRegistryToml, resolveServerDefinition } from "./server-registry.js";
 import { createToolSession } from "./tool-call.js";
 
-export { parsePorcelainZ } from "./git-worktree.js";
+export { parsePorcelainZ } from "../process/run-git.js";
 export { parseServerRegistryToml, resolveServerDefinition } from "./server-registry.js";
 export { McpToolError, unwrapToolResult } from "./tool-call.js";
 
@@ -26,6 +27,7 @@ export async function handleBridgeRequest({ registryFile, request, processEnv = 
     throw new Error(`Unknown MCP server in bridge registry: ${request.server}`);
   }
 
+  withholdFromGit(Object.values(registry).map((definition) => definition.bearer_token_env_var));
   const handler = handlersByServer[normalizeServerAlias(request.server)] ?? handleGenericRequest;
   const session = createToolSession(serverDefinition, { processEnv });
   try {

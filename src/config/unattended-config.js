@@ -67,6 +67,7 @@ export function normalizeUnattendedConfig(config = {}, { configDirectory = proce
     stateDirectory,
     workItemsFile: path.join(stateDirectory, "work-items.json"),
     cyclesFile: path.join(stateDirectory, "cycles.json"),
+    publicationsFile: path.join(stateDirectory, "publications.json"),
     activeWorkFile: path.join(stateDirectory, "active-work.json"),
     activeProcessesFile: path.join(stateDirectory, "active-processes.json"),
     pauseFile: path.join(stateDirectory, "paused"),

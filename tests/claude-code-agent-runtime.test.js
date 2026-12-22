@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { buildAgentRuntime } from "../src/agent-runtime/build-agent-runtime.js";
 import { normalizeAgentRuntimeConfig } from "../src/agent-runtime/agent-runtime-contracts.js";
@@ -190,6 +191,27 @@ test("failures map to specific codes and their cost is still recorded", async ()
 
   const missing = await createRuntime({ provider: { command: path.resolve("no-such-claude") } });
   await assert.rejects(missing.runtime.analyzeTicket({ prompt: "p", ticket }), { code: "AGENT_RUNTIME_NOT_FOUND" });
+});
+
+test("an interrupted call is charged at its cap, because it reports nothing", async () => {
+  const controller = new AbortController();
+  const { runtime, fake } = await createRuntime({
+    scenario: { phases: { analysis: { output: phaseOutputs.analysis, hangMs: 60000 } } },
+    provider: { maxBudgetUsd: 0.4 }
+  });
+  runtime.abortSignal = controller.signal;
+  const seen = [];
+  runtime.onUsage = (usage) => seen.push(usage);
+  const running = runtime.analyzeTicket({ prompt: "p", ticket, executionMode: "real" }).catch((error) => error);
+  while ((await fake.calls()).length === 0) {
+    await delay(50);
+  }
+  controller.abort();
+  await running;
+
+  const usage = runtime.usageLedger.summary();
+  assert.deepEqual([usage.costUsd, usage.estimatedCalls], [0.4, 1]);
+  assert.deepEqual(seen, [{ ticketKey: "GEN-1", costUsd: 0.4, totalUsd: 0.4 }]);
 });
 
 test("a timeout kills the process and charges the call cap to the run", async () => {

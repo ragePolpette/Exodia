@@ -1,6 +1,6 @@
 import { AgentRuntimeAdapter } from "./agent-runtime-adapter.js";
 import { UNTRUSTED_INPUT_INSTRUCTION, wrapUntrustedPayload } from "./untrusted-input.js";
-import { AgentRuntimeInvocationError, buildRuntimeDiagnostics } from "./runtime-diagnostics.js";
+import { AgentRuntimeInvocationError, buildRuntimeDiagnostics, classifyApiFailure } from "./runtime-diagnostics.js";
 
 function withTrailingSlash(value = "") {
   return value.endsWith("/") ? value : `${value}/`;
@@ -149,13 +149,14 @@ export async function postJson({ url, headers, body, timeoutMs, signal = null, p
 
     if (!response.ok) {
       const message = `agent runtime request failed with ${response.status}: ${text}`;
+      const code = classifyApiFailure(response.status, text, "AGENT_RUNTIME_HTTP_FAILED");
       throw new AgentRuntimeInvocationError(message, {
-        code: "AGENT_RUNTIME_HTTP_FAILED",
+        code,
         diagnostics: buildRuntimeDiagnostics({
           provider,
           phase,
           model,
-          code: "AGENT_RUNTIME_HTTP_FAILED",
+          code,
           message,
           timeoutMs,
           stdout: text,

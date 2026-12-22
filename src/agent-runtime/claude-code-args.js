@@ -24,6 +24,7 @@ export const documentedFlags = Object.freeze([
   "--disable-slash-commands",
   "--tools",
   "--allowedTools",
+  "--disallowedTools",
   "--max-budget-usd",
   "--model",
   "--effort"
@@ -31,6 +32,14 @@ export const documentedFlags = Object.freeze([
 
 const readOnlyTools = ["Read", "Grep", "Glob"];
 const writeTools = ["Edit", "Write"];
+// Keys often lie next to the code, and what is read may end up in a commit or a pull request.
+const unreadablePaths = ["**/.env", "**/.env.*", "**/.git/config", "**/.npmrc", "**/*.pem"];
+// Changes there would act on Exodia itself: git hooks, and the instructions of its later prompts.
+const protectedPaths = ["**/.git/**", "**/EXODIA.md"];
+export const deniedToolRules = Object.freeze([
+  ...unreadablePaths.map((entry) => `Read(${entry})`),
+  ...[...unreadablePaths, ...protectedPaths].map((entry) => `Edit(${entry})`)
+]);
 const safeCommandSegment = /^[A-Za-z0-9_./:@=+-]+$/;
 
 export function isWritableRuntimePhase(phase, executionMode = "") {
@@ -108,6 +117,7 @@ export function buildClaudeCodeArgs({
   if (toolPolicy.allowedTools.length > 0) {
     args.push("--allowedTools", toolPolicy.allowedTools.join(","));
   }
+  args.push("--disallowedTools", deniedToolRules.join(","));
   if (model) {
     args.push("--model", model);
   }

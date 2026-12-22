@@ -2,6 +2,7 @@ import { isRunStoppedError } from "../agent-runtime/runtime-usage-ledger.js";
 import { isAuthorizedResponder } from "../interaction/interaction-contracts.js";
 import { buildOutcomeInsight } from "../memory/semantic-insights.js";
 import { createFollowUpState } from "../orchestration/work-item-store.js";
+import { isDefinitiveGitRefusal } from "../mcp/service-outage.js";
 import { redactText } from "../security/redaction.js";
 import { replyPrefix, selectFeedback } from "./pull-request-feedback.js";
 import { PullRequestRound } from "./pull-request-round.js";
@@ -72,7 +73,7 @@ export class PullRequestFollowUpService {
       (item) => ["open", "needs_human"].includes(item.followUp?.state) || item.followUp?.lessonPending
     );
     const result = { handled: 0, unreadable: 0, worked: [] };
-    if (!this.config.followUp.enabled || tracked.length === 0) {
+    if (tracked.length === 0) {
       return result;
     }
 
@@ -111,6 +112,16 @@ export class PullRequestFollowUpService {
     }
     if (pullRequest.state !== "OPEN") {
       throw new Error(`unexpected pull request state "${pullRequest.state}"`);
+    }
+    // Switched off, Exodia still has to know which pull requests are closed: they limit new tickets.
+    if (!this.config.followUp.enabled) {
+      if (item.followUp.actionable && !this.dryRun) {
+        await this.updateFollowUp(item.ticketKey, { actionable: false });
+      }
+      return false;
+    }
+    if (mode === "real" && (await this.finishRound({ item, record }))) {
+      return true;
     }
 
     const [comments, statuses] = await Promise.all([
@@ -198,13 +209,52 @@ export class PullRequestFollowUpService {
       return true;
     }
 
+    await this.settleRound({ item, record, feedback, result });
+    return true;
+  }
+
+  async settleRound({ item, record, feedback, result }) {
+    const { ticketKey } = item;
     // Saved right after the push and before the replies: losing a reply is better than redoing the work.
-    await this.settleFeedback(ticketKey, feedback, { state: "open" }, { status: "in_review", reason: result.reason });
+    await this.settleFeedback(
+      ticketKey,
+      feedback,
+      { state: "open" },
+      { phase: "follow_up", status: "in_review", reason: result.reason }
+    );
+    await this.services.publications.markPublished({
+      ticketKey,
+      kind: "round",
+      branchName: record.branch_name,
+      commitSha: result.commitSha
+    });
     await this.services.ticketMemoryAdapter.upsertRecords([
       { ...record, changed_files: [...new Set([...(record.changed_files ?? []), ...result.changedFiles])] }
     ]);
     this.emit("pr.followup", { ticketKey, status: "updated", pullRequestUrl: item.pullRequestUrl });
     await this.reply(item, feedback, `Addressed in ${result.commitSha.slice(0, 12)}. ${result.reason}`);
+  }
+
+  /** A round that was committed, but whose run ended before the feedback was settled. */
+  async finishRound({ item, record }) {
+    const { publications } = this.services;
+    const unfinished = await publications.get(item.ticketKey);
+    if (unfinished?.kind !== "round" || unfinished.state !== "committed") {
+      return false;
+    }
+
+    try {
+      await this.round.push(unfinished, { resume: true });
+    } catch (error) {
+      if (!isDefinitiveGitRefusal(error)) {
+        throw error;
+      }
+      // Somebody pushed something else in the meantime: the feedback is worked on again.
+      this.logger.warn("The commit of an interrupted round cannot be pushed any more", { ticketKey: item.ticketKey });
+      await publications.save({ ...unfinished, state: "published", commitSha: unfinished.startSha });
+      return false;
+    }
+    await this.settleRound({ item, record, feedback: unfinished.feedback, result: unfinished.result });
     return true;
   }
 
@@ -337,7 +387,7 @@ export class PullRequestFollowUpService {
       const comments = await this.bitbucketAdapter.listPullRequestComments(pullRequestId);
       return (
         comments
-          .filter((comment) => isAuthorizedResponder({ author: comment.author }, this.config.followUp.allowedReviewers))
+          .filter((comment) => isAuthorizedResponder(comment, this.config.followUp.allowedReviewers))
           .filter((comment) => !comment.text.trimStart().startsWith(replyPrefix))
           .at(-1)?.text ?? ""
       ).slice(0, 500);

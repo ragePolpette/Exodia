@@ -5,11 +5,15 @@ import { mkdtemp } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
+import { buildClaudeCodeArgs } from "../src/agent-runtime/claude-code-args.js";
+import { classifyApiFailure, isRuntimeUnavailableCode } from "../src/agent-runtime/runtime-diagnostics.js";
 import { normalizeFollowUpConfig, normalizeUnattendedConfig } from "../src/config/unattended-config.js";
+import { buildChangeNames } from "../src/execution/change-names.js";
 import { selectFeedback } from "../src/followup/pull-request-feedback.js";
 import { nextAttempt } from "../src/orchestration/intake.js";
 import { selectIntakeTickets } from "../src/orchestration/select-intake.js";
 import { createFollowUpState, summarizeQueue, toPublicItems } from "../src/orchestration/work-item-store.js";
+import { findProgramOnPath } from "../src/process/find-program.js";
 import { CycleScheduler } from "../src/serve/cycle-scheduler.js";
 import { createEventEmitter } from "../src/serve/event-stream.js";
 import { resolveNodeToolCommand } from "../src/verification/resolve-node-tool.js";
@@ -58,7 +62,7 @@ test("intake skips what is settled, waiting for a person or has just failed", ()
       { ticket_key: "A", last_outcome: "merged" },
       { ticket_key: "G", last_outcome: "triaged", status_decision: "feasible" }
     ],
-    workflowRecords: [{ ticketKey: "C", state: "awaiting_human_approval", approval: { status: "awaiting_response" } }],
+    workflowRecords: [{ ticketKey: "C", state: "awaiting_human_approval", approval: { status: "awaiting_response", interactionId: "q-1" } }],
     items: [
       { ticketKey: "D", attempts: { count: 1, retryAt: future } },
       { ticketKey: "E", attempts: { count: 3, retryAt: past } },
@@ -69,6 +73,9 @@ test("intake skips what is settled, waiting for a person or has just failed", ()
   assert.deepEqual(select(tickets, options), ["G", "F"], "fewer failures first");
   assert.deepEqual(select(tickets, { ...options, limit: 1 }), ["G"]);
   assert.deepEqual(select(tickets, { ...options, executes: false }), ["F"], "triage is all there is to do");
+  const [asked] = options.workflowRecords;
+  const nobodyAsked = { ...asked, approval: { status: "awaiting_response" } };
+  assert.ok(select(tickets, { ...options, workflowRecords: [nobodyAsked] }).includes("C"), "the question reached nobody");
   tickets[0].recheckConditions = ["new information"];
   assert.ok(select(tickets, options).includes("A"), "new conditions reopen a settled ticket");
 });
@@ -123,7 +130,13 @@ test("npm is started without a shell on Windows", () => {
     command: "C:\\node\\node.exe",
     args: ["C:\\node\\node_modules\\npm\\bin\\npm-cli.js", "test"]
   });
-  assert.deepEqual(resolveNodeToolCommand("dotnet", ["test"], options), { command: "dotnet", args: ["test"] });
+  // A bare name would be looked up in the worktree first.
+  const env = { PATH: ".;C:\\sdk" };
+  assert.deepEqual(resolveNodeToolCommand("dotnet", ["test"], { ...options, env }), {
+    command: "C:\\sdk\\dotnet.exe",
+    args: ["test"]
+  });
+  assert.equal(resolveNodeToolCommand("dotnet", [], { ...options, env: { PATH: "." } }).command, "");
   assert.deepEqual(resolveNodeToolCommand("npm", ["test"], { platform: "linux" }), { command: "npm", args: ["test"] });
 });
 
@@ -164,4 +177,48 @@ test("the scheduler has one state at a time and keeps a pause over a restart", a
   assert.deepEqual(events, ["paused", "resumed"]);
   await scheduler.stop();
   assert.deepEqual([scheduler.state, scheduler.trigger()], ["stopping", false]);
+});
+
+test("what is postponed waits longer each time, but not longer than a claim lasts", () => {
+  const minutes = ({ retryAt }) => Math.round(Date.parse(retryAt) / 60000);
+  const later = (attempts, options) => nextAttempt(attempts, "later", 0, options);
+  assert.deepEqual([0, 1, 2, 9].map((postponed) => minutes(later({ count: 0, postponed }))), [30, 60, 120, 120]);
+  assert.equal(minutes(later({ count: 0, postponed: 9 }, { paid: true })), 1440);
+  assert.equal(minutes(later({ count: 0 }, { until: new Date(5 * 60000).toISOString() })), 5);
+  assert.equal(later({ count: 0, paid: 1 }, { paid: true }).paid, 2);
+});
+
+test("only accounts, limits and outages make the runtime unavailable", () => {
+  const codeOf = (status, message) => classifyApiFailure(status, message);
+  for (const status of [401, 403, 429, 500, 529]) {
+    assert.equal(codeOf(status, "x"), "AGENT_RUNTIME_API_ERROR", `${status}`);
+  }
+  assert.equal(codeOf(400, "Prompt is too long"), "AGENT_RUNTIME_REQUEST_REJECTED");
+  assert.equal(codeOf(400, "Your credit balance is too low"), "AGENT_RUNTIME_API_ERROR");
+  assert.equal(codeOf(undefined, "Prompt is too long"), "AGENT_RUNTIME_REQUEST_REJECTED");
+  assert.equal(codeOf(undefined, "socket hang up"), "AGENT_RUNTIME_API_ERROR");
+  assert.equal(isRuntimeUnavailableCode("AGENT_RUNTIME_REQUEST_REJECTED"), false);
+});
+
+test("names are cut after a sentence or a word, never in the middle", () => {
+  const names = (summary) =>
+    buildChangeNames({ key: "A-1", summary }, null, { maxCommitMessageLength: 60, maxPullRequestTitleLength: 60 }).pullRequestTitle;
+  assert.equal(names("Add the missing check for empty input. Then rename the helper too."), "[A-1] Add the missing check for empty input.");
+  assert.equal(names("Add the missing check for empty input and rename the helper too"), "[A-1] Add the missing check for empty input and rename...");
+  assert.equal(names("Short"), "[A-1] Short");
+});
+
+test("the agent may neither read keys nor change git's own files", () => {
+  const args = buildClaudeCodeArgs({ schema: {}, toolPolicy: { tools: ["Read"], allowedTools: [] } });
+  const denied = args[args.indexOf("--disallowedTools") + 1].split(",");
+  for (const rule of ["Read(**/.env)", "Read(**/.git/config)", "Edit(**/.git/**)", "Edit(**/EXODIA.md)"]) {
+    assert.ok(denied.includes(rule), rule);
+  }
+});
+
+test("programs are found on PATH only, never in the current directory", () => {
+  const fileSystem = { existsSync: (file) => ["C:\\tools\\git.exe", "git.exe", ".\\git.exe"].includes(file) };
+  const find = (PATH) => findProgramOnPath("git", { env: { PATH }, platform: "win32", fileSystem, extensions: [".exe"] });
+  assert.equal(find(".;C:\\tools"), "C:\\tools\\git.exe");
+  assert.equal(find("."), "");
 });

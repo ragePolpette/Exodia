@@ -7,6 +7,7 @@ import { TriageService } from "../triage/triage-service.js";
 import { buildInteractionMarkers } from "../interaction/interaction-contracts.js";
 import { AgentPromptContextBuilder } from "../agent-runtime/agent-prompt-context.js";
 import { isDeferredStatus } from "../contracts/harness-contracts.js";
+import { isRuntimeUnavailableCode } from "../agent-runtime/runtime-diagnostics.js";
 import { deferredStatusOf, isRunStoppedError } from "../agent-runtime/runtime-usage-ledger.js";
 import {
   buildTargetPolicy,
@@ -243,7 +244,7 @@ export class TriageAgent {
       });
 
       if (this.agentRuntime.config.fallbackToHeuristics !== false) {
-        return null;
+        return isRuntimeUnavailableCode(error.code) ? { unavailable: error.code } : null;
       }
 
       throw error;
@@ -401,6 +402,7 @@ export class TriageAgent {
       const existingRecord = memoryByTicket.get(ticket.key);
       if (
         existingRecord &&
+        existingRecord.last_outcome !== "runtime_error" &&
         !this.service.hasNewTicketConditions(ticket, existingRecord) &&
         (
           existingRecord.status_decision === "feasible_low_confidence" ||
@@ -439,7 +441,8 @@ export class TriageAgent {
         continue;
       }
 
-      const mapping = this.applyAgentAnalysis(baselineMapping, analysis);
+      const { unavailable = "" } = analysis ?? {};
+      const mapping = this.applyAgentAnalysis(baselineMapping, unavailable ? null : analysis);
       let decision = this.service.evaluate(ticket, {
         prompt,
         mapping,
@@ -481,6 +484,17 @@ export class TriageAgent {
 
       decision = this.interactionService?.enrichDecisionWithClarification(decision, ticket) ?? decision;
       decision = { ...decision, memory_used: summarizeRecall(recall) };
+      if (unavailable) {
+        // Nobody read the ticket: rules alone are no finished triage, also when nothing follows it.
+        decision = {
+          ...decision,
+          runtime_failure: unavailable,
+          ...(decision.last_outcome === "triaged" ? { last_outcome: "runtime_error" } : {})
+        };
+      }
+      if (this.interactionService?.hasPlannedQuestion?.(ticket.key)) {
+        decision = { ...decision, dry_run: true };
+      }
       decisions.push(decision);
       memoryByTicket.set(ticket.key, createMemoryRecord(decision));
 

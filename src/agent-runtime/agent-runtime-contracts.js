@@ -103,12 +103,17 @@ function normalizeVerificationPlan(plan = {}, runtimeConfig = {}) {
     summary: `${plan?.summary ?? ""}`.trim(),
     checks: normalizeStringList(plan?.checks),
     successCriteria: normalizeStringList(plan?.successCriteria),
-    maxVerificationLoops:
-      Math.max(
-        1,
-        Number(plan?.maxVerificationLoops ?? runtimeConfig.implementation?.maxVerificationLoops ?? 3)
-      ) || 3
+    maxVerificationLoops: resolveVerificationLoops(
+      plan?.maxVerificationLoops,
+      runtimeConfig.implementation?.maxVerificationLoops ?? 3
+    )
   };
+}
+
+/** Every round is paid, so a plan written by the model may ask for fewer than configured, never for more. */
+export function resolveVerificationLoops(planned, configured) {
+  const wanted = Math.floor(Number(planned ?? configured));
+  return Math.min(configured, Math.max(1, wanted || configured));
 }
 
 function normalizeAnalysisStatus(result = {}, questions = []) {

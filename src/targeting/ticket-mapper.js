@@ -4,7 +4,7 @@ import {
   inferTargetFromScope,
   inferTargetFromTextFragments,
   resolveMappingDefaults
-} from "../targeting/target-rules.js";
+} from "./target-rules.js";
 
 function inferProductTarget(ticket, mapping = {}, targeting) {
   const explicit = mapping.productTarget ?? mapping.product_target ?? ticket.productTarget ?? ticket.product_target;
@@ -31,18 +31,21 @@ function inferProductTarget(ticket, mapping = {}, targeting) {
   );
 }
 
-export class LlmContextAdapter {
-  constructor(options = {}) {
-    this.options = options;
-    this.kind = "mock";
+/**
+ * Deterministic ticket -> codebase mapping: explicit ticket fields first, then targeting rules.
+ * Code understanding is not done here; the analysis agent reads the target worktree for that.
+ */
+export class TicketMapper {
+  constructor({ targeting } = {}) {
+    this.targeting = targeting;
   }
 
-  async mapTicketToCodebase(ticket) {
+  mapTicketToCodebase(ticket) {
     const mapping = ticket.contextMapping ?? {};
     const scope = mapping.scope ?? ticket.scope ?? "unknown";
-    const productTarget = inferProductTarget(ticket, mapping, this.options.targeting);
-    const unknownTarget = defaultUnknownTarget(this.options.targeting);
-    const defaults = resolveMappingDefaults(productTarget, this.options.targeting);
+    const productTarget = inferProductTarget(ticket, mapping, this.targeting);
+    const unknownTarget = defaultUnknownTarget(this.targeting);
+    const defaults = resolveMappingDefaults(productTarget, this.targeting);
     const inferredScope = scope !== "unknown" ? scope : defaults.area;
     const inScope = mapping.inScope ?? defaults.inScope ?? productTarget !== unknownTarget;
 
@@ -53,7 +56,7 @@ export class LlmContextAdapter {
       inScope,
       feasibility: mapping.feasibility ?? ticket.feasibility ?? defaults.feasibility,
       confidence: mapping.confidence ?? ticket.confidence ?? (inScope ? 0.82 : 0.12),
-      hints: mapping.hints ?? [`Mock mapping for ${ticket.key}`],
+      hints: mapping.hints ?? [`Targeting rules mapping for ${ticket.key}`],
       implementationHint:
         mapping.implementationHint ??
         ticket.implementationHint ??

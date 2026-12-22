@@ -285,7 +285,7 @@ export class InteractionService {
         this.logger?.debug("Semantic memory interaction capture skipped", {
           ticketKey: ticket.key,
           interactionId: interaction.id,
-          error: error.message
+          error: error.toolCode ?? error.message
         });
       }
     }

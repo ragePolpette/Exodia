@@ -1,3 +1,12 @@
+function renderMemoryLine(memory = {}) {
+  const codes = Object.entries(memory.failureCodes ?? {}).map(([code, count]) => `${code}=${count}`);
+  return [
+    `Memory: recalls=${memory.recalls ?? 0} items_used=${memory.itemsUsed ?? 0}`,
+    `notes=${memory.notes ?? 0} saves=${memory.saves ?? 0} failures=${memory.failures ?? 0}`,
+    `degraded=${memory.degraded ? "yes" : "no"}${codes.length > 0 ? ` (${codes.join(", ")})` : ""}`
+  ].join(" ");
+}
+
 export function renderFinalReport(summary) {
   const lines = [
     "Exodia Final Report",
@@ -7,10 +16,11 @@ export function renderFinalReport(summary) {
     `Execution dry run: ${summary.executionDryRun}`,
     `Execution trust: ${summary.executionTrustLevel ?? "n/a"}`,
     `Run id: ${summary.runId || "n/a"}`,
-    `Adapters: jira=${summary.adapterKinds.jira}, llmContext=${summary.adapterKinds.llmContext}, llmMemory=${summary.adapterKinds.llmMemory}, llmSqlDb=${summary.adapterKinds.llmSqlDb}, bitbucket=${summary.adapterKinds.bitbucket}`,
+    `Adapters: jira=${summary.adapterKinds.jira}, llmMemory=${summary.adapterKinds.llmMemory}, llmSqlDb=${summary.adapterKinds.llmSqlDb}, bitbucket=${summary.adapterKinds.bitbucket}`,
     `Tickets loaded: ${summary.ticketCount}`,
     `Interactions: pending=${summary.interactionStats?.pending ?? 0} resolved=${summary.interactionStats?.resolved ?? 0}`,
     `Workflow: total=${summary.workflow?.total ?? 0} active=${summary.workflow?.active ?? 0}`,
+    renderMemoryLine(summary.memory),
     `Memory file: ${summary.memoryFile}`,
     `Log file: ${summary.logFiles?.jsonl ?? "disabled"}`,
     `Resume reused: rejected=${summary.resumeStats.skippedAlreadyRejected} in_progress=${summary.resumeStats.skippedAlreadyInProgress} needs_review=${summary.resumeStats.skippedAlreadyNeedsReview ?? 0}`,

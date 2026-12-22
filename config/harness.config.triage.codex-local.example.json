@@ -20,18 +20,6 @@
         "responseContentFormat": "markdown"
       }
     },
-    "llmContext": {
-      "kind": "mcp",
-      "mock": {
-        "mappingSource": "ticket.contextMapping"
-      },
-      "mcp": {
-        "server": "llm-context",
-        "workspaceRoot": "C:\\path\\to\\your\\workspace",
-        "projectId": "your-project-id",
-        "topK": 6
-      }
-    },
     "llmMemory": {
       "kind": "mcp",
       "mock": {
@@ -39,7 +27,20 @@
       },
       "mcp": {
         "server": "llm-memory",
-        "namespace": "your-local-namespace"
+        "projectId": "your-harness-project",
+        "agentId": "exodia",
+        "autoCreateProject": true,
+        "recall": {
+          "enabled": true,
+          "limit": 6,
+          "budgetChars": 6000,
+          "minSimilarity": 0
+        },
+        "claims": {
+          "enabled": true,
+          "ttlMinutes": 120
+        },
+        "fallbackToMockOnError": true
       }
     },
     "llmSqlDb": {
@@ -48,36 +49,26 @@
         "recordRuns": true
       },
       "mcp": {
-        "server": "llm-db-prod-mcp",
+        "server": "llm-sql-db-mcp",
         "enabled": true,
-        "namespace": "your-local-namespace",
-        "topology": "split",
-        "operations": {
-          "recordRun": {
-            "server": "llm-db-dev-mcp",
-            "action": "recordHarnessRun",
-            "enabled": false,
-            "database": "dev",
-            "sql": ""
-          }
-        },
+        "defaultDatabase": "prod",
         "targets": {
           "prod": {
-            "server": "llm-db-prod-mcp",
-            "database": "prod",
-            "access": "read-only",
-            "action": "runDiagnosticQuery",
+            "targetId": "",
             "maxRows": 50
           },
           "dev": {
-            "server": "llm-db-dev-mcp",
-            "database": "dev",
-            "access": "schema-and-tests",
-            "action": "runDiagnosticQuery",
+            "targetId": "",
             "maxRows": 50
           }
         },
-        "defaultDatabase": "prod"
+        "operations": {
+          "recordRun": {
+            "enabled": false,
+            "targetId": "",
+            "sql": ""
+          }
+        }
       }
     },
     "bitbucket": {
@@ -171,9 +162,7 @@
     "args": [
       "./src/mcp/run-bridge.js",
       "--registry",
-      "./config/codex.mcp.reference.toml",
-      "--shadow-memory-file",
-      "./data/mcp-memory-shadow.json"
+      "./config/codex.mcp.reference.toml"
     ]
   },
   "logging": {

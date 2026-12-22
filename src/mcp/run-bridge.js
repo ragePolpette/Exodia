@@ -3,7 +3,7 @@
 import path from "node:path";
 import process from "node:process";
 
-import { handleBridgeRequest } from "./bridge-core.js";
+import { handleBridgeRequest, McpToolError } from "./bridge-core.js";
 
 function readJsonFromStdin() {
   return new Promise((resolve, reject) => {
@@ -25,20 +25,13 @@ function readJsonFromStdin() {
 
 function parseArgs(argv) {
   const options = {
-    registryFile: path.resolve(process.cwd(), "config", "codex.mcp.reference.toml"),
-    shadowMemoryFile: path.resolve(process.cwd(), "data", "mcp-memory-shadow.json")
+    registryFile: path.resolve(process.cwd(), "config", "codex.mcp.reference.toml")
   };
 
   for (let index = 0; index < argv.length; index += 1) {
     const value = argv[index];
     if (value === "--registry" && argv[index + 1]) {
       options.registryFile = path.resolve(process.cwd(), argv[index + 1]);
-      index += 1;
-      continue;
-    }
-
-    if (value === "--shadow-memory-file" && argv[index + 1]) {
-      options.shadowMemoryFile = path.resolve(process.cwd(), argv[index + 1]);
       index += 1;
     }
   }
@@ -56,7 +49,17 @@ async function main() {
   process.stdout.write(JSON.stringify(response));
 }
 
+function describeError(error) {
+  if (error instanceof McpToolError) {
+    return { type: "tool", code: error.code, message: error.message };
+  }
+
+  const cause = error?.cause?.code ? ` (${error.cause.code})` : "";
+  return { type: "bridge", code: "", message: `${error?.message ?? error}${cause}` };
+}
+
 main().catch((error) => {
-  process.stderr.write(`${error.stack ?? error.message}\n`);
+  // One JSON line: the calling process rebuilds the error from it, so a tool failure keeps its code.
+  process.stderr.write(`${JSON.stringify({ error: describeError(error) })}\n`);
   process.exitCode = 1;
 });

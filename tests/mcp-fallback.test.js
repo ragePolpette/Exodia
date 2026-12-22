@@ -6,7 +6,7 @@ import path from "node:path";
 
 import { runHarness } from "../src/orchestration/run-harness.js";
 
-test("mcp run falls back locally when llm-context, llm-memory and sql-db are unavailable", async () => {
+test("mcp run falls back locally when llm-memory and sql-db are unavailable", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "exodia-mcp-fallback-"));
   const configPath = path.join(workspace, "harness.config.json");
 
@@ -26,15 +26,6 @@ test("mcp run falls back locally when llm-context, llm-memory and sql-db are una
           jql: "project = GEN"
         }
       },
-      llmContext: {
-        kind: "mcp",
-        mock: { mappingSource: "ticket.contextMapping" },
-        mcp: {
-          server: "llm-context",
-          workspaceRoot: workspace,
-          fallbackToMockOnError: true
-        }
-      },
       llmMemory: {
         kind: "mcp",
         mock: { backend: "file" },
@@ -50,14 +41,11 @@ test("mcp run falls back locally when llm-context, llm-memory and sql-db are una
         mcp: {
           server: "llm-sql-db-mcp",
           enabled: true,
-          namespace: "exodia-fallback",
           fallbackToMockOnError: true,
           operations: {
             recordRun: {
-              server: "llm-db-dev-mcp",
-              action: "recordHarnessRun",
               enabled: true,
-              database: "dev",
+              targetId: "dev-main",
               sql: "insert into harness_runs(run_id, mode) values (@runId, @mode)"
             }
           }
@@ -121,12 +109,15 @@ test("mcp run falls back locally when llm-context, llm-memory and sql-db are una
   });
 
   assert.equal(summary.adapterKinds.jira, "mcp");
-  assert.equal(summary.adapterKinds.llmContext, "mcp");
   assert.equal(summary.adapterKinds.llmMemory, "mcp");
   assert.equal(summary.adapterKinds.llmSqlDb, "mcp");
   assert.equal(summary.triage.length, 1);
   assert.equal(summary.triage[0].product_target, "legacy");
   assert.equal(summary.triage[0].status_decision, "feasible");
   assert.equal(summary.recordedRunId.startsWith("run-"), true);
+  assert.equal(summary.memory.degraded, true);
+  assert.equal(summary.memory.notes, 0);
+  assert.ok(summary.memory.failures > 0);
+  assert.match(summary.finalReport, /Memory: recalls=0 .*failures=\d+ degraded=yes/);
   assert.match(summary.auditTrail.at(-1).message, /run record handled/i);
 });

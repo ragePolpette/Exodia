@@ -17,24 +17,27 @@
         "filterId": ""
       }
     },
-    "llmContext": {
-      "kind": "mcp",
-      "mock": {
-        "mappingSource": "ticket.contextMapping"
-      },
-      "mcp": {
-        "server": "llm_context",
-        "workspaceRoot": "C:\\path\\to\\your\\workspace"
-      }
-    },
     "llmMemory": {
       "kind": "mcp",
       "mock": {
         "backend": "file"
       },
       "mcp": {
-        "server": "llm_memory",
-        "namespace": "your-harness-namespace"
+        "server": "llm-memory",
+        "projectId": "your-harness-project",
+        "agentId": "exodia",
+        "autoCreateProject": true,
+        "recall": {
+          "enabled": true,
+          "limit": 6,
+          "budgetChars": 6000,
+          "minSimilarity": 0
+        },
+        "claims": {
+          "enabled": true,
+          "ttlMinutes": 120
+        },
+        "fallbackToMockOnError": true
       }
     },
     "llmSqlDb": {
@@ -43,36 +46,26 @@
         "recordRuns": true
       },
       "mcp": {
-        "server": "llm_db_prod_mcp",
+        "server": "llm-sql-db-mcp",
         "enabled": true,
-        "namespace": "your-harness-namespace",
-        "topology": "split",
-        "operations": {
-          "recordRun": {
-            "server": "llm_db_dev_mcp",
-            "action": "recordHarnessRun",
-            "enabled": false,
-            "database": "dev",
-            "sql": ""
-          }
-        },
+        "defaultDatabase": "prod",
         "targets": {
           "prod": {
-            "server": "llm_db_prod_mcp",
-            "database": "prod",
-            "access": "read-only",
-            "action": "runDiagnosticQuery",
+            "targetId": "",
             "maxRows": 50
           },
           "dev": {
-            "server": "llm_db_dev_mcp",
-            "database": "dev",
-            "access": "schema-and-tests",
-            "action": "runDiagnosticQuery",
+            "targetId": "",
             "maxRows": 50
           }
         },
-        "defaultDatabase": "prod"
+        "operations": {
+          "recordRun": {
+            "enabled": false,
+            "targetId": "",
+            "sql": ""
+          }
+        }
       }
     },
     "bitbucket": {

@@ -198,6 +198,7 @@ export class VerificationAgent {
     const refined = await this.agentRuntime.analyzeTicket({
       prompt: analysisPrompt,
       ticket: item.ticket,
+      memory: { recall: item.memoryRecall ?? null },
       mapping: {
         productTarget: analysis.productTarget,
         repoTarget: analysis.repoTarget,
@@ -241,6 +242,7 @@ export class VerificationAgent {
         task: "code_analysis",
         ticket: item.ticket,
         decision: item.decision,
+        memory: { recall: item.memoryRecall ?? null },
         mapping: {
           productTarget: item.decision.product_target ?? candidateAnalysis.productTarget,
           repoTarget: item.decision.repo_target ?? candidateAnalysis.repoTarget,
@@ -305,6 +307,7 @@ export class VerificationAgent {
           prompt: prompts.audit,
           ticket: item.ticket,
           decision: currentDecision,
+          memory: { recall: item.memoryRecall ?? null },
           proposal: currentAnalysis,
           executionPayload: payload,
           refinementIteration: refinementIterations

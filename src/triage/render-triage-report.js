@@ -1,3 +1,4 @@
+import { formatMemoryUsed } from "../memory/memory-recall.js";
 import { redactText } from "../security/redaction.js";
 
 export function renderTriageReport(summary) {
@@ -8,7 +9,7 @@ export function renderTriageReport(summary) {
     `Dry run: ${summary.dryRun}`,
     `Execution trust: ${summary.executionTrustLevel ?? "n/a"}`,
     `Run id: ${summary.runId || "n/a"}`,
-    `Adapters: jira=${summary.adapterKinds.jira}, llmContext=${summary.adapterKinds.llmContext}, llmMemory=${summary.adapterKinds.llmMemory}, llmSqlDb=${summary.adapterKinds.llmSqlDb}, bitbucket=${summary.adapterKinds.bitbucket}`,
+    `Adapters: jira=${summary.adapterKinds.jira}, llmMemory=${summary.adapterKinds.llmMemory}, llmSqlDb=${summary.adapterKinds.llmSqlDb}, bitbucket=${summary.adapterKinds.bitbucket}`,
     `Tickets loaded: ${summary.ticketCount}`,
     `Interactions: pending=${summary.interactionStats?.pending ?? 0} resolved=${summary.interactionStats?.resolved ?? 0}`,
     `Memory file: ${summary.memoryFile}`,
@@ -32,6 +33,9 @@ export function renderTriageReport(summary) {
     lines.push(`  reason: ${redactText(item.short_reason, redaction)}`);
     if (item.implementation_hint) {
       lines.push(`  hint: ${redactText(item.implementation_hint, redaction)}`);
+    }
+    if ((item.memory_used ?? []).length > 0) {
+      lines.push(`  ${redactText(formatMemoryUsed(item.memory_used), redaction)}`);
     }
     if (item.clarification_summary) {
       lines.push(`  clarification: ${redactText(item.clarification_summary, redaction)}`);

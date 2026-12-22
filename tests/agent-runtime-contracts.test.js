@@ -33,15 +33,6 @@ function createConfig(overrides = {}) {
           server: "jira-official"
         }
       },
-      llmContext: {
-        kind: "mock",
-        mock: {
-          mappingSource: "ticket.contextMapping"
-        },
-        mcp: {
-          server: "llm-context"
-        }
-      },
       llmMemory: {
         kind: "mock",
         mock: {

@@ -2,47 +2,54 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  defaultRepoTarget,
-  inferProductTargetFromEvidence,
+  McpToolError,
   parseServerRegistryToml,
-  resolveSqlBridgeInvocation,
   resolveServerDefinition,
   unwrapToolResult
 } from "../src/mcp/bridge-core.js";
+import { assertToolSuccess, createTransport } from "../src/mcp/tool-call.js";
 
-test("parseServerRegistryToml reads command and args from codex-style registry", () => {
+test("parseServerRegistryToml reads url, command, args and env from a codex-style registry", () => {
   const registry = parseServerRegistryToml(`
-[mcp_servers.llm-context]
+[mcp_servers.llm-memory]
+url = "http://127.0.0.1:8767/mcp" # local server
+bearer_token_env_var = "LLM_MEMORY_API_TOKEN"
+
+[mcp_servers.local-tool]
 command = "npx"
-args = ["-y", "mcp-remote", "http://127.0.0.1:8765/mcp", "--transport", "http-only"]
+args = ["-y", "mcp-remote", "http://127.0.0.1:8765/mcp#fragment"]
+
+[mcp_servers.local-tool.env]
+LOG_LEVEL = "warn"
 
 [mcp_servers.atlassian-rovo-mcp]
 command = "npx"
-args = ["-y", "mcp-remote@latest", "https://mcp.atlassian.com/v1/mcp"]
+args = ["-y", "mcp-remote@latest", "https://mcp.atlassian.com/v2/mcp"]
 startup_timeout_sec = 25.0
 `);
 
-  assert.equal(registry["llm-context"].command, "npx");
-  assert.deepEqual(registry["llm-context"].args, [
-    "-y",
-    "mcp-remote",
-    "http://127.0.0.1:8765/mcp",
-    "--transport",
-    "http-only"
-  ]);
+  assert.deepEqual(registry["llm-memory"], {
+    url: "http://127.0.0.1:8767/mcp",
+    bearer_token_env_var: "LLM_MEMORY_API_TOKEN"
+  });
+  assert.deepEqual(registry["local-tool"], {
+    command: "npx",
+    args: ["-y", "mcp-remote", "http://127.0.0.1:8765/mcp#fragment"],
+    env: { LOG_LEVEL: "warn" }
+  });
   assert.equal(registry["atlassian-rovo-mcp"].startup_timeout_sec, 25);
 });
 
 test("resolveServerDefinition accepts underscore and hyphen aliases", () => {
   const registry = {
-    "llm-context": {
+    "llm-memory": {
       command: "npx",
       args: []
     }
   };
 
-  assert.equal(resolveServerDefinition(registry, "llm-context")?.command, "npx");
-  assert.equal(resolveServerDefinition(registry, "llm_context")?.command, "npx");
+  assert.equal(resolveServerDefinition(registry, "llm-memory")?.command, "npx");
+  assert.equal(resolveServerDefinition(registry, "llm_memory")?.command, "npx");
 });
 
 test("unwrapToolResult parses JSON text payloads emitted by MCP tools", () => {
@@ -60,135 +67,30 @@ test("unwrapToolResult parses JSON text payloads emitted by MCP tools", () => {
   });
 });
 
-test("inferProductTargetFromEvidence honors canonical target semantics", () => {
-  assert.equal(
-    inferProductTargetFromEvidence(
-      {
-        summary: "Workflow bot registration issue",
-        rawDescription: "",
-        pageUrl: ""
-      },
-      []
-    ),
-    "automation-bot"
-  );
+test("assertToolSuccess turns every error envelope used by the servers into McpToolError", () => {
+  const text = (value) => ({ type: "text", text: typeof value === "string" ? value : JSON.stringify(value) });
+  const cases = [
+    [{ isError: true, structuredContent: { ok: false, error: { code: "secret_rejected", message: "refused" } } }, "secret_rejected", "refused"],
+    [{ structuredContent: { ok: false, error: { code: "conflict", message: "taken" } } }, "conflict", "taken"],
+    [{ isError: true, content: [text("Query blocked."), text({ error: { code: "POLICY", message: "write refused" } })] }, "POLICY", "write refused"],
+    [{ isError: true, content: [text({ success: false, error: "Not found", status: 404 })] }, "http_404", "Not found"],
+    [{ isError: true, content: [text("MCP error: bad input")] }, "tool_error", "MCP error: bad input"],
+    [{ isError: true, content: [] }, "tool_error", "some_tool failed without a message"]
+  ];
+  for (const [result, code, message] of cases) {
+    assert.throws(
+      () => assertToolSuccess("some_tool", result),
+      (error) => error instanceof McpToolError && error.code === code && error.message === message
+    );
+  }
 
-  assert.equal(
-    inferProductTargetFromEvidence(
-      {
-        summary: "Legacy suite profile issue",
-        rawDescription: "",
-        pageUrl: ""
-      },
-      []
-    ),
-    "legacy"
-  );
-
-  assert.equal(
-    inferProductTargetFromEvidence(
-      {
-        summary: "Public portal invoice validation error",
-        rawDescription: "",
-        pageUrl: ""
-      },
-      []
-    ),
-    "public-app"
-  );
-
-  assert.equal(
-    inferProductTargetFromEvidence(
-      {
-        key: "WEB-10",
-        projectKey: "WEB",
-        summary: "Errore salvataggio documento",
-        rawDescription: "",
-        pageUrl: ""
-      },
-      []
-    ),
-    "public-app"
-  );
+  const success = { structuredContent: { ok: true } };
+  assert.equal(assertToolSuccess("some_tool", success), success);
 });
 
-test("defaultRepoTarget matches harness repo conventions", () => {
-  assert.equal(defaultRepoTarget("legacy"), "core-app");
-  assert.equal(defaultRepoTarget("public-app"), "public-web");
-  assert.equal(defaultRepoTarget("automation-bot"), "automation-suite");
-  assert.equal(defaultRepoTarget("unknown"), "UNKNOWN");
-});
-
-test("target rules can override aliases, project keys and repo defaults", () => {
-  const targeting = {
-    rules: [
-      {
-        target: "legacy",
-        repoTarget: "core-app",
-        area: "core-platform",
-        inScope: true,
-        feasibility: "feasible",
-        implementationHint: "Inspect core platform code",
-        aliases: ["legacy-suite"],
-        scopeAliases: ["coreapp"],
-        projectKeys: ["GEN"]
-      }
-    ]
-  };
-
-  assert.equal(
-    inferProductTargetFromEvidence(
-      {
-        summary: "Issue in Legacy-Suite dashboard",
-        rawDescription: "",
-        pageUrl: ""
-      },
-      [],
-      null,
-      targeting
-    ),
-    "legacy"
-  );
-
-  assert.equal(
-    inferProductTargetFromEvidence(
-      {
-        key: "GEN-10",
-        projectKey: "GEN",
-        summary: "Generic ticket",
-        rawDescription: "",
-        pageUrl: ""
-      },
-      [],
-      null,
-      targeting
-    ),
-    "legacy"
-  );
-
-  assert.equal(defaultRepoTarget("legacy", targeting), "core-app");
-});
-
-test("bridge SQL diagnostics resolve anonymized prod reads for prod targets", () => {
-  const invocation = resolveSqlBridgeInvocation("llm-db-prod-mcp", "runDiagnosticQuery", {
-    database: "prod",
-    query: "select 1",
-    parameters: {}
-  });
-
-  assert.equal(invocation.executable, true);
-  assert.equal(invocation.toolName, "db_prod_read_anonymized");
-  assert.equal(invocation.toolArgs.sql, "select 1");
-});
-
-test("bridge SQL run logging refuses non-writable targets without configured dev server", async () => {
-  const invocation = resolveSqlBridgeInvocation("llm-db-prod-mcp", "recordHarnessRun", {
-    runId: "run-1",
-    mode: "triage-only",
-    sql: "insert into harness_runs values (@runId)"
-  });
-
-  assert.equal(invocation.executable, false);
-  assert.equal(invocation.response.stored, false);
-  assert.match(invocation.response.note, /requires a writable llm-db-dev-mcp/i);
+test("a configured bearer token that is not available fails instead of connecting without it", () => {
+  const definition = { url: "http://127.0.0.1:8767/mcp", bearer_token_env_var: "EXODIA_TEST_TOKEN" };
+  assert.throws(() => createTransport(definition, { processEnv: {} }), /EXODIA_TEST_TOKEN.*envPassthrough/);
+  assert.throws(() => createTransport({ url: "file:///tmp/server" }), /Unsupported MCP server url protocol/);
+  assert.throws(() => createTransport({}), /requires either url or command/);
 });

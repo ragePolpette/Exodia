@@ -512,11 +512,6 @@ test("guardrail blocks real execution when allowRealPrs is false", async () => {
         mock: { ticketSource: "config.mockTickets" },
         mcp: { server: "atlassian_rovo_mcp" }
       },
-      llmContext: {
-        kind: "mock",
-        mock: { mappingSource: "ticket.contextMapping" },
-        mcp: { server: "llm_context" }
-      },
       llmMemory: {
         kind: "mock",
         mock: { backend: "file" },
@@ -525,7 +520,7 @@ test("guardrail blocks real execution when allowRealPrs is false", async () => {
       llmSqlDb: {
         kind: "mock",
         mock: { recordRuns: true },
-        mcp: { server: "llm_db_prod_mcp" }
+        mcp: { server: "llm-sql-db-mcp" }
       },
       bitbucket: {
         kind: "mcp",
@@ -605,11 +600,6 @@ test("guardrail blocks MCP dry-run when trust level stays on mock", async () => 
         mock: { ticketSource: "config.mockTickets" },
         mcp: { server: "atlassian_rovo_mcp" }
       },
-      llmContext: {
-        kind: "mock",
-        mock: { mappingSource: "ticket.contextMapping" },
-        mcp: { server: "llm_context" }
-      },
       llmMemory: {
         kind: "mock",
         mock: { backend: "file" },
@@ -618,7 +608,7 @@ test("guardrail blocks MCP dry-run when trust level stays on mock", async () => 
       llmSqlDb: {
         kind: "mock",
         mock: { recordRuns: true },
-        mcp: { server: "llm_db_prod_mcp" }
+        mcp: { server: "llm-sql-db-mcp" }
       },
       bitbucket: {
         kind: "mcp",
@@ -679,11 +669,6 @@ test("guardrail blocks execution when repository is outside the allowlist", asyn
         mock: { ticketSource: "config.mockTickets" },
         mcp: { server: "atlassian_rovo_mcp" }
       },
-      llmContext: {
-        kind: "mock",
-        mock: { mappingSource: "ticket.contextMapping" },
-        mcp: { server: "llm_context" }
-      },
       llmMemory: {
         kind: "mock",
         mock: { backend: "file" },
@@ -692,7 +677,7 @@ test("guardrail blocks execution when repository is outside the allowlist", asyn
       llmSqlDb: {
         kind: "mock",
         mock: { recordRuns: true },
-        mcp: { server: "llm_db_prod_mcp" }
+        mcp: { server: "llm-sql-db-mcp" }
       },
       bitbucket: {
         kind: "mcp",
@@ -756,11 +741,6 @@ test("mcp execution can create branch, commit and pull request when config is co
         mock: { ticketSource: "config.mockTickets" },
         mcp: { server: "atlassian_rovo_mcp" }
       },
-      llmContext: {
-        kind: "mock",
-        mock: { mappingSource: "ticket.contextMapping" },
-        mcp: { server: "llm_context" }
-      },
       llmMemory: {
         kind: "mock",
         mock: { backend: "file" },
@@ -769,7 +749,7 @@ test("mcp execution can create branch, commit and pull request when config is co
       llmSqlDb: {
         kind: "mock",
         mock: { recordRuns: true },
-        mcp: { server: "llm_db_prod_mcp" }
+        mcp: { server: "llm-sql-db-mcp" }
       },
       bitbucket: {
         kind: "mcp",
@@ -875,11 +855,6 @@ test("mcp execution accepts nested pull request responses", async () => {
         mock: { ticketSource: "config.mockTickets" },
         mcp: { server: "atlassian_rovo_mcp" }
       },
-      llmContext: {
-        kind: "mock",
-        mock: { mappingSource: "ticket.contextMapping" },
-        mcp: { server: "llm_context" }
-      },
       llmMemory: {
         kind: "mock",
         mock: { backend: "file" },
@@ -888,7 +863,7 @@ test("mcp execution accepts nested pull request responses", async () => {
       llmSqlDb: {
         kind: "mock",
         mock: { recordRuns: true },
-        mcp: { server: "llm_db_prod_mcp" }
+        mcp: { server: "llm-sql-db-mcp" }
       },
       bitbucket: {
         kind: "mcp",
@@ -996,11 +971,6 @@ test("execution reuses an already open pull request when found in bitbucket", as
         mock: { ticketSource: "config.mockTickets" },
         mcp: { server: "atlassian_rovo_mcp" }
       },
-      llmContext: {
-        kind: "mock",
-        mock: { mappingSource: "ticket.contextMapping" },
-        mcp: { server: "llm_context" }
-      },
       llmMemory: {
         kind: "mock",
         mock: { backend: "file" },
@@ -1009,7 +979,7 @@ test("execution reuses an already open pull request when found in bitbucket", as
       llmSqlDb: {
         kind: "mock",
         mock: { recordRuns: true },
-        mcp: { server: "llm_db_prod_mcp" }
+        mcp: { server: "llm-sql-db-mcp" }
       },
       bitbucket: {
         kind: "mcp",
@@ -1103,11 +1073,6 @@ test("execution can ignore an already open pull request when retry mode disables
         mock: { ticketSource: "config.mockTickets" },
         mcp: { server: "atlassian_rovo_mcp" }
       },
-      llmContext: {
-        kind: "mock",
-        mock: { mappingSource: "ticket.contextMapping" },
-        mcp: { server: "llm_context" }
-      },
       llmMemory: {
         kind: "mock",
         mock: { backend: "file" },
@@ -1116,7 +1081,7 @@ test("execution can ignore an already open pull request when retry mode disables
       llmSqlDb: {
         kind: "mock",
         mock: { recordRuns: true },
-        mcp: { server: "llm_db_prod_mcp" }
+        mcp: { server: "llm-sql-db-mcp" }
       },
       bitbucket: {
         kind: "mcp",

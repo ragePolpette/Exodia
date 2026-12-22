@@ -15,7 +15,7 @@ function resolveMemoryStore(config) {
   return new FileMemoryStore(config.memory.filePath);
 }
 
-export function buildAdapters({ config, logger }) {
+export function buildAdapters({ config, logger, runId = "" }) {
   const memoryStore = resolveMemoryStore(config);
   const ticketMemoryAdapter = new TicketMemoryAdapter(memoryStore);
   const needsMcpClient =
@@ -23,7 +23,7 @@ export function buildAdapters({ config, logger }) {
     Boolean(config.interaction?.enabled && config.interaction?.transports?.slack?.enabled);
   const mcpClient = needsMcpClient ? createMcpClient(config.mcpBridge) : null;
   const definitions = {
-    ...buildGenericAdapters({ config, mcpClient, logger }),
+    ...buildGenericAdapters({ config, mcpClient, logger, runId }),
     ...buildEnterpriseAdapters({ config, mcpClient, logger })
   };
 

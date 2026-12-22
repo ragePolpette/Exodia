@@ -11,16 +11,16 @@ test("fixture MCP client rejects actions outside the configured allowlist", asyn
   const client = createMcpClient({
     mode: "fixture",
     fixtures: {
-      "llm-context.mapTicketToCodebase": { ok: true }
+      "llm-memory.recall": { ok: true }
     },
     allowedActionsByServer: {
-      "llm-context": ["mapTicketToCodebase"]
+      "llm-memory": ["recall"]
     }
   });
 
   const allowed = await client.request({
-    server: "llm-context",
-    action: "mapTicketToCodebase",
+    server: "llm-memory",
+    action: "recall",
     payload: {}
   });
 
@@ -28,12 +28,51 @@ test("fixture MCP client rejects actions outside the configured allowlist", asyn
 
   await assert.rejects(
     client.request({
-      server: "llm-context",
+      server: "llm-memory",
       action: "searchEverything",
       payload: {}
     }),
     /not allowed by bridge policy/i
   );
+});
+
+test("the action allowlist applies to both spellings of a server name", async () => {
+  const client = createMcpClient({
+    mode: "fixture",
+    fixtures: { "llm-memory.recall": {}, "llm-memory.saveMemory": {} },
+    allowedActionsByServer: { llm_memory: ["recall"] }
+  });
+
+  assert.deepEqual(await client.request({ server: "llm-memory", action: "recall" }), {});
+  await assert.rejects(
+    client.request({ server: "llm-memory", action: "saveMemory" }),
+    (error) => error.code === "MCP_ACTION_NOT_ALLOWED"
+  );
+});
+
+test("a tool failure keeps its code and is never retried", async () => {
+  const { counterFile, bridgeScript } = await createCountingBridge(
+    "exodia-mcp-tool-error-",
+    `process.stdin.resume();
+process.stderr.write("a library warning\\n");
+process.stderr.write(JSON.stringify({ error: { type: "tool", code: "not_found", message: "unknown project" } }) + "\\n");
+process.exitCode = 1;`
+  );
+  const client = createMcpClient({
+    mode: "external",
+    command: process.execPath,
+    args: [bridgeScript],
+    retries: 2,
+    retryDelayMs: 1
+  });
+
+  await assert.rejects(client.request({ server: "llm-memory", action: "recall" }), (error) => {
+    assert.equal(error.code, "MCP_TOOL_ERROR");
+    assert.equal(error.toolCode, "not_found");
+    assert.match(error.message, /llm-memory\.recall failed: unknown project/);
+    return true;
+  });
+  assert.equal((await readFile(counterFile, "utf8")).length, 1);
 });
 
 test("external MCP client surfaces a typed error when the bridge is not configured", async () => {
@@ -45,8 +84,8 @@ test("external MCP client surfaces a typed error when the bridge is not configur
 
   await assert.rejects(
     client.request({
-      server: "llm-context",
-      action: "mapTicketToCodebase",
+      server: "llm-memory",
+      action: "recall",
       payload: {}
     }),
     (error) => error.code === "MCP_BRIDGE_NOT_CONFIGURED"
@@ -76,8 +115,8 @@ process.stdin.resume();
 
   await assert.rejects(
     client.request({
-      server: "llm-context",
-      action: "mapTicketToCodebase",
+      server: "llm-memory",
+      action: "recall",
       payload: {}
     }),
     (error) => error.code === "MCP_BRIDGE_TIMEOUT"
@@ -104,8 +143,8 @@ process.stdout.write("not-json");
 
   await assert.rejects(
     client.request({
-      server: "llm-context",
-      action: "mapTicketToCodebase",
+      server: "llm-memory",
+      action: "recall",
       payload: {}
     }),
     (error) => error.code === "MCP_BRIDGE_INVALID_RESPONSE"
@@ -174,7 +213,7 @@ test("external MCP bridge receives only allowlisted environment variables", asyn
     processEnv
   });
 
-  const response = await client.request({ server: "llm-context", action: "mapTicketToCodebase", payload: {} });
+  const response = await client.request({ server: "llm-memory", action: "recall", payload: {} });
 
   assert.deepEqual(response, { secret: null, passthrough: "visible", hasPath: true });
 });

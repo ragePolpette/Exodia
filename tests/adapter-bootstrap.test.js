@@ -21,15 +21,6 @@ function createConfig(overrides = {}) {
           server: "jira-official"
         }
       },
-      llmContext: {
-        kind: "mock",
-        mock: {
-          mappingSource: "ticket.contextMapping"
-        },
-        mcp: {
-          server: "llm-context"
-        }
-      },
       llmMemory: {
         kind: "mock",
         mock: {
@@ -66,8 +57,7 @@ function createConfig(overrides = {}) {
       mode: "fixture",
       fixtures: {
         "jira-official.searchTicketsByJql": [],
-        "llm-context.mapTicketToCodebase": {},
-        "llm-memory.captureInferenceMemory": {
+        "llm-memory.recordNote": {
           "stored": true
         }
       },
@@ -89,11 +79,11 @@ test("adapter bootstrap selects mock adapters from explicit config", () => {
 
   assert.equal(kinds.jira, "mock");
   assert.equal(adapters.jira.kind, "mock");
-  assert.equal(adapters.llmContext.kind, "mock");
   assert.equal(adapters.llmMemory.kind, "mock");
   assert.equal(adapters.llmSqlDb.kind, "mock");
   assert.equal(adapters.bitbucket.kind, "mock");
   assert.equal(ticketMemoryAdapter.kind, "file");
+  assert.deepEqual(Object.keys(adapters).sort(), ["bitbucket", "jira", "llmMemory", "llmSqlDb"]);
 });
 
 test("adapter bootstrap registers mcp stubs when requested by config", () => {
@@ -111,22 +101,11 @@ test("adapter bootstrap registers mcp stubs when requested by config", () => {
             jql: "project = GEN"
           }
         },
-        llmContext: {
-          kind: "mcp",
-          mock: {
-            mappingSource: "ticket.contextMapping"
-          },
-          mcp: {
-            server: "llm-context"
-          }
-        }
       }
     }),
     logger: { debug() {} }
   });
 
   assert.equal(kinds.jira, "mcp");
-  assert.equal(kinds.llmContext, "mcp");
   assert.equal(adapters.jira.kind, "mcp");
-  assert.equal(adapters.llmContext.kind, "mcp");
 });

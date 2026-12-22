@@ -1,14 +1,15 @@
 import { readFile } from "node:fs/promises";
-import path from "node:path";
 import { parseServerRegistryToml, resolveServerDefinition } from "../mcp/bridge-core.js";
 import { listServerTools } from "../mcp/list-server-tools.js";
-import { normalizeServerAlias } from "../mcp/server-registry.js";
+import { normalizeServerAlias, resolveRegistryFile } from "../mcp/server-registry.js";
 import { inspectAtlassianServer } from "../mcp/servers/atlassian.js";
 import { atlassianEndpoint, atlassianServerName } from "../mcp/servers/atlassian-contract.js";
-import { describeSignIn, findMcpRemoteVersion, testedMcpRemoteVersion } from "../mcp/servers/atlassian-sign-in.js";
+import { compareVersions, describeSignIn, findBrowserRisk, findMcpRemoteVersion, testedMcpRemoteVersion } from "../mcp/servers/atlassian-sign-in.js";
 import { listCredentialVariables } from "../mcp/tool-call.js";
 import { McpUnavailableError } from "../mcp/unavailable.js";
+import { listNeededTools } from "../orchestration/needed-tools.js";
 import { fail, pass, warn } from "./check-result.js";
+import { requestsRealExecution } from "./workspace-checks.js";
 
 const atlassianAdapters = ["jira", "bitbucket"];
 
@@ -26,13 +27,6 @@ export const requiredToolsByAdapter = Object.freeze({
   ],
   llmSqlDb: ["run_diagnostic_query"]
 });
-
-/** Same default and `--registry` argument as src/mcp/run-bridge.js. */
-export function resolveRegistryFile(config = {}, cwd = process.cwd()) {
-  const args = Array.isArray(config.mcpBridge?.args) ? config.mcpBridge.args : [];
-  const index = args.indexOf("--registry");
-  return path.resolve(cwd, (index >= 0 && args[index + 1]) || path.join("config", "codex.mcp.reference.toml"));
-}
 
 function listConfiguredServers(config) {
   return Object.entries(requiredToolsByAdapter)
@@ -63,13 +57,26 @@ function describeEntryProblems(definition) {
   const version = findMcpRemoteVersion(definition);
   return [
     ...(address && new URL(address).searchParams.get("tools") !== "all" ? [`use the address ${atlassianEndpoint}`] : []),
-    ...(version !== null && version !== testedMcpRemoteVersion
-      ? [`Exodia was tested with mcp-remote@${testedMcpRemoteVersion}, the entry asks for ${version || "no fixed version"}`]
+    ...(version && compareVersions(version, testedMcpRemoteVersion) > 0
+      ? [`Exodia was tested with mcp-remote@${testedMcpRemoteVersion}, the entry asks for ${version}: check that it opens no browser`]
       : [])
   ];
 }
 
-async function checkAtlassian({ server, adapters }, { registry, bridgeEnvNames, processEnv, inspectAtlassian }) {
+/** As `serve` would use the configuration. */
+function findNeededTools(config) {
+  return Object.values(
+    listNeededTools({
+      config,
+      mode: config.mode ?? "triage-and-execution",
+      dryRun: !requestsRealExecution(config),
+      executionEnabled: config.execution?.enabled,
+      followsPullRequests: config.followUp?.enabled !== false
+    })
+  ).flat();
+}
+
+async function checkAtlassian({ server, adapters }, { config, registry, bridgeEnvNames, processEnv, inspectAtlassian }) {
   const all = (check, detail) => adapters.map((adapter) => check(`mcp:${adapter}`, detail));
   const definition = server ? resolveServerDefinition(registry, server) : null;
   if (!definition) {
@@ -85,17 +92,25 @@ async function checkAtlassian({ server, adapters }, { registry, bridgeEnvNames, 
     return all(fail, `${server}: add ${hidden.join(", ")} to mcpBridge.envPassthrough, the bridge cannot see it`);
   }
 
+  const browserRisk = findBrowserRisk(definition);
+  if (browserRisk) {
+    return all(fail, `${server}: ${browserRisk}`);
+  }
+
   const notes = describeEntryProblems(definition).map((detail) => warn("mcp:atlassian", `${server}: ${detail}`));
   try {
-    const result = await inspectAtlassian(definition, { adapters, processEnv });
+    const result = await inspectAtlassian(definition, { adapters, processEnv, needed: findNeededTools(config) });
     return [
       ...notes,
       ...adapters.flatMap((adapter) => {
-        const { problems, gaps, toolCount } = result[adapter];
+        const { problems, warnings, gaps, toolCount } = result[adapter];
         const name = `mcp:${adapter}`;
         return [
           ...problems.map((problem) => fail(name, `${server}: ${problem}`)),
-          ...(problems.length === 0 ? [pass(name, `${server}: ${toolCount} required tool(s) available, their arguments match`)] : []),
+          ...warnings.map((warning) => warn(name, `${server}: ${warning}`)),
+          ...(problems.length === 0
+            ? [pass(name, `${server}: ${warnings.length === 0 ? `${toolCount} required tool(s) available, their arguments match` : "every tool this configuration cannot do without is available"}`)]
+            : []),
           ...(gaps.length > 0
             ? [warn(name, `${server}: only the first page of ${gaps.join(", ")} can be read, longer lists end with an error`)]
             : [])
@@ -165,7 +180,7 @@ export async function checkMcpServers(
   }
 
   const bridgeEnvNames = new Set(config.mcpBridge?.envPassthrough ?? []);
-  const context = { registry, bridgeEnvNames, processEnv, listTools, inspectAtlassian };
+  const context = { config, registry, bridgeEnvNames, processEnv, listTools, inspectAtlassian };
   const results = await Promise.all([
     ...atlassian.map((group) => checkAtlassian(group, context)),
     ...servers.map((server) => checkServer(server, context))

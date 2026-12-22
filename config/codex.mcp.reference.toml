@@ -21,6 +21,8 @@ tool_timeout_sec = 120
 # Sign-in with the email address of the account and a personal API token. The dashboard sets the two
 # variables from its vault when it starts Exodia; keep these names. An administrator of the Atlassian
 # organization must allow sign-in with API tokens. Only the bridge ever sees the values.
+# The scopes of the token must cover read:jira, write:jira, search:jira, read:bitbucket and
+# write:bitbucket, each followed by ":agent-interface".
 [mcp_servers.atlassian]
 url = "https://mcp.atlassian.com/v2/mcp?tools=all"
 basic_user_env_var = "ATLASSIAN_EMAIL"
@@ -33,6 +35,8 @@ basic_token_env_var = "ATLASSIAN_API_TOKEN"
 #   npx -y mcp-remote@0.19.0 "https://mcp.atlassian.com/v2/mcp?tools=all" --transport http-only
 # mcp-remote keeps and renews the sign-in in your home directory. Exodia adds "--device-code" when it
 # starts mcp-remote, so an unattended run uses that sign-in but never opens a browser. Keep the
+# version: Exodia refuses to start an older or unnamed one, because it could open a browser. Every
+# program of the same user can read the stored sign-in; for unattended use prefer the token. Keep the
 # address the same in both places: the sign-in is stored for that address.
 # [mcp_servers.atlassian]
 # command = "npx"

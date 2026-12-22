@@ -1,8 +1,11 @@
-import { listCredentialVariables } from "../tool-call.js";
+import { listCredentialVariables, McpToolError } from "../tool-call.js";
 import { McpUnavailableError } from "../unavailable.js";
+import { describePermission } from "./atlassian-contract.js";
 
+/** The first version Exodia was tried with. Version 0.1.38 opens a browser in spite of --device-code. */
 export const testedMcpRemoteVersion = "0.19.0";
-const mcpRemotePattern = /^mcp-remote(?:@(.+))?$/;
+// As a package (npx), as a command of its own, or as the path of its script.
+const mcpRemotePattern = /(?:^|[\\/])mcp-remote(?:@([^\\/]+))?(?:\.(?:cmd|exe|ps1))?(?=$|[\\/])/i;
 const flowFlags = ["--device-code", "--client-credentials", "--no-oauth"];
 
 // What mcp-remote writes when a person has to sign in, before it waits or gives up.
@@ -12,27 +15,31 @@ const signInRequests = [
   /does not offer the device grant/i
 ];
 const refusedPattern = /\b401\b|unauthori[sz]ed|invalid[_ ]token|invalid_grant/i;
+// The same in the text of a tool, where a bare 401 may be anything, e.g. part of a search.
+const expiredPattern = /^\W*401\b|unauthori[sz]ed|\b(?:token|session|sign-in|credentials?)\b.{0,40}\bexpired|invalid[_ ]token|invalid_grant/i;
+const forbiddenPattern = /^\W*(?:403\b|forbidden\b)/i;
 
-function isAtlassianAddress(value) {
-  try {
-    return new URL(value).hostname === "mcp.atlassian.com";
-  } catch {
-    return false;
-  }
+function listParts({ url, command, args = [], env = {} }) {
+  return [url, command, ...args, ...Object.values(env)].map((value) => `${value ?? ""}`);
 }
 
 /** Whatever its name in the registry, an entry that leads to Atlassian gets the Atlassian rules. */
 export function isAtlassianDefinition(definition = {}) {
-  return [definition.url, ...(definition.args ?? [])].some(isAtlassianAddress);
+  return listParts(definition).some((value) => /\bmcp\.atlassian\.com\b/i.test(value));
 }
 
-/** The version of mcp-remote a registry entry asks for: null when it does not use it, "" when unpinned. */
+/** The version of mcp-remote a registry entry starts: null when it does not use it, "" when it does not say which. */
 export function findMcpRemoteVersion(definition = {}) {
-  const match = (definition.args ?? []).map((value) => mcpRemotePattern.exec(`${value}`)).find(Boolean);
-  if (!match) {
+  const matches = [definition.command, ...(definition.args ?? [])].map((value) => mcpRemotePattern.exec(`${value ?? ""}`)).filter(Boolean);
+  if (matches.length === 0) {
     return null;
   }
-  return /^\d+\.\d+\.\d+/.test(match[1] ?? "") ? match[1] : "";
+  return matches.map(([, version]) => version ?? "").find((version) => /^\d+\.\d+\.\d+/.test(version)) ?? "";
+}
+
+export function compareVersions(left, right) {
+  const [one, other] = [left, right].map((version) => version.split(/[.+-]/).slice(0, 3).map(Number));
+  return one[0] - other[0] || one[1] - other[1] || one[2] - other[2];
 }
 
 /**
@@ -45,6 +52,29 @@ export function withoutBrowser(definition) {
   return findMcpRemoteVersion(definition) === null || flowFlags.some((flag) => args.includes(flag))
     ? definition
     : { ...definition, args: [...args, "--device-code"] };
+}
+
+/** Why a local program may open a browser in spite of withoutBrowser(), or an empty string. */
+export function findBrowserRisk(definition) {
+  const version = findMcpRemoteVersion(definition);
+  const advice = `start it as npx -y mcp-remote@${testedMcpRemoteVersion}, as in config/codex.mcp.reference.toml`;
+  if (definition.url) {
+    return "";
+  }
+  if (version === null) {
+    return isAtlassianDefinition(definition) ? `the entry signs in with a program Exodia does not know, which could open a browser; use mcp-remote instead: ${advice}` : "";
+  }
+  if (!version) {
+    return `the entry does not say which version of mcp-remote it starts, and older ones open a browser; ${advice}`;
+  }
+  return compareVersions(version, testedMcpRemoteVersion) < 0 ? `mcp-remote ${version} may open a browser; ${advice}` : "";
+}
+
+export function assertNoBrowser(definition) {
+  const risk = findBrowserRisk(definition);
+  if (risk) {
+    throw new McpUnavailableError("MCP_SIGN_IN_REQUIRED", `the Atlassian MCP server was not started: ${risk}`);
+  }
 }
 
 export function describeSignIn(definition) {
@@ -95,12 +125,35 @@ export function createSignInWatch(definition) {
   return (text) => (signInRequests.some((pattern) => pattern.test(text)) ? signInError(definition) : null);
 }
 
+/**
+ * A refused call: the sign-in is no longer valid, or the account may not do this. The server reports
+ * either as an HTTP status or as the result of the tool. Returns null for any other error.
+ */
+export function explainRefusal(error, definition, toolName) {
+  const isToolResult = error instanceof McpToolError;
+  const status = isToolResult ? Number(/^http_(\d{3})$/.exec(error.code)?.[1]) : error?.code;
+  const message = isToolResult ? error.message : "";
+  if (status === 403 || forbiddenPattern.test(message)) {
+    return new McpUnavailableError(
+      "MCP_PERMISSION_DENIED",
+      `Atlassian refused ${toolName} (403): the account has no permission for it. It needs ${describePermission(toolName)}, and access to the project or repository`
+    );
+  }
+  return status === 401 || expiredPattern.test(message) ? signInError(definition) : null;
+}
+
 /** Turns a failed connection into the reason a person can act on. Tool errors pass through. */
 export function explainConnectionError(error, definition) {
   if (error instanceof McpUnavailableError) {
     return error;
   }
-  if ([401, 403].includes(error?.code) || refusedPattern.test(error?.message ?? "")) {
+  if (error?.code === 403) {
+    return new McpUnavailableError(
+      "MCP_PERMISSION_DENIED",
+      "Atlassian refused the connection (403): the organization may not allow this way to sign in, or not from this network address"
+    );
+  }
+  if (error?.code === 401 || refusedPattern.test(error?.message ?? "")) {
     return signInError(definition);
   }
   const cause = error?.cause?.code ? ` (${error.cause.code})` : "";

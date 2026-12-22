@@ -61,7 +61,8 @@ async function main() {
     request,
     processEnv: createBridgeEnv()
   });
-  process.stdout.write(hideSecretsInAnswer(JSON.stringify(response)));
+  // Then the end, at once: a request the server never answered would keep the process alive.
+  process.stdout.write(hideSecretsInAnswer(JSON.stringify(response)), () => process.exit(0));
 }
 
 function describeError(error) {
@@ -79,6 +80,5 @@ function describeError(error) {
 
 main().catch((error) => {
   // One JSON line: the calling process rebuilds the error from it, so a tool failure keeps its code.
-  // Then the end, at once: a request the server never answered would keep the process alive.
   process.stderr.write(`${hideBridgeCredentials(JSON.stringify({ error: describeError(error) }))}\n`, () => process.exit(1));
 });

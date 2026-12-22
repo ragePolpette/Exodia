@@ -11,6 +11,9 @@ const truncationNote = "\n\n[description truncated by Exodia]";
 const itemsPerPage = 50;
 const maxPages = 40;
 const maxPipelinePages = 4;
+const maxPipelineReadingMs = 15000;
+// The pipeline of the last push may have started before the pull request was opened.
+const pipelineMarginMs = 24 * 60 * 60 * 1000;
 
 const listPullRequestsTool = "listBitbucketRepoPullRequests";
 const getPullRequestTool = "getBitbucketRepoPullRequest";
@@ -81,8 +84,12 @@ export function buildReplyArguments(payload = {}) {
   };
 }
 
-/** The page after this one, or null. `next` is an address: only its page parameter is used. */
-function findNextPage(toolName, data, { page, received }) {
+/**
+ * The page after this one, or null. `next` is an address: only its page parameter is used. When the
+ * answer does not say whether more is left, only an empty page does: the server may use smaller
+ * pages than it was asked for. `sentLength` is the page length it was asked for, if it takes one.
+ */
+function findNextPage(toolName, data, { page, received, sentLength, canTurn }) {
   if (data.next) {
     const next = URL.canParse(data.next) ? new URL(data.next).searchParams.get("page") : null;
     if (!next) {
@@ -90,15 +97,26 @@ function findNextPage(toolName, data, { page, received }) {
     }
     return next;
   }
-  const isPartial = Number.isInteger(data.size)
-    ? received < data.size
-    : data.values.length > 0 && data.values.length >= (data.pagelen ?? itemsPerPage);
-  return isPartial ? `${Number(page) + 1}` : null;
+  const count = data.values.length;
+  const following = `${Number(page) + 1}`;
+  if (count === 0) {
+    return null;
+  }
+  if (Number.isInteger(data.size)) {
+    return received < data.size ? following : null;
+  }
+  if (Number.isInteger(data.pagelen)) {
+    return count < data.pagelen && data.hasMore !== true ? null : following;
+  }
+  const isShort = data.hasMore !== true && count < (sentLength ?? 0);
+  return !canTurn && isShort ? null : following;
 }
 
 /** Yields one page of `values` after the other, without the entries already seen. */
 async function* readPages(session, toolName, args, { idOf = (entry) => entry.id } = {}) {
   const findFresh = createPageGuard(toolName, maxPages);
+  const sent = await session.prepare(toolName, { ...args, pagelen: itemsPerPage, page: "2" });
+  const canTurn = Object.hasOwn(sent, "page");
   let page = "1";
   let received = 0;
   while (page) {
@@ -120,8 +138,8 @@ async function* readPages(session, toolName, args, { idOf = (entry) => entry.id 
     received += ids.length;
     yield data.values.filter((_entry, index) => fresh[index]);
 
-    page = findNextPage(toolName, data, { page, received });
-    if (page && !(await session.declares(toolName, "page"))) {
+    page = findNextPage(toolName, data, { page, received, sentLength: sent.pagelen, canTurn });
+    if (page && !canTurn) {
       throw new McpToolError("paging_unsupported", `${toolName} has more results than Exodia can ask for`, { toolName });
     }
   }
@@ -148,9 +166,34 @@ function quote(value) {
   return `"${`${value ?? ""}`.replace(/["\\]/g, "\\$&")}"`;
 }
 
-function isFromFork(pullRequest, { workspaceId, repoId }) {
-  const source = pullRequest.source?.repository?.full_name;
-  return Boolean(source) && source.toLowerCase() !== `${workspaceId}/${repoId}`.toLowerCase();
+function isSameText(left, right) {
+  return `${left}`.toLowerCase() === `${right}`.toLowerCase();
+}
+
+/** After a renaming the old address still works, but nothing Exodia compares with it matches any more. */
+function assertConfiguredRepository({ destination }, { workspaceId, repoId }) {
+  const name = destination?.repository?.full_name;
+  if (name && !isSameText(name, `${workspaceId}/${repoId}`)) {
+    throw new McpToolError(
+      "repository_renamed",
+      `the pull requests of ${workspaceId}/${repoId} belong to ${name}: change adapters.bitbucket.mcp.workspaceId and repoId`,
+      { toolName: listPullRequestsTool }
+    );
+  }
+}
+
+/** A branch of a fork may have the same name. The two sides are compared with each other, not with the configuration. */
+function comesFromFork(pullRequest, { workspaceId, repoId }) {
+  const source = pullRequest.source.repository;
+  if (source === null) {
+    return true; // The fork was deleted.
+  }
+  const target = pullRequest.destination?.repository ?? { full_name: `${workspaceId}/${repoId}` };
+  const key = ["uuid", "full_name"].find((name) => source?.[name] && target[name]);
+  if (!key) {
+    throw unknownShape(listPullRequestsTool, "source.repository is missing", pullRequest);
+  }
+  return !isSameText(source[key], target[key]);
 }
 
 async function findOpenPullRequest(payload, session) {
@@ -158,17 +201,18 @@ async function findOpenPullRequest(payload, session) {
   const args = { ...repository, state: "OPEN", q: `source.branch.name = ${quote(payload.sourceBranch)} AND state = "OPEN"` };
   for await (const page of readPages(session, listPullRequestsTool, args)) {
     // Checked again here: a filter the server did not apply must not reuse somebody else's work.
-    const found = page
-      .filter((entry) => !isFromFork(entry, repository))
-      .map((entry) => toPullRequest(listPullRequestsTool, entry, repository))
-      .find(
-        (entry) =>
-          entry.state === "OPEN" &&
-          entry.sourceBranch === payload.sourceBranch &&
-          (!payload.targetBranch || entry.targetBranch === payload.targetBranch)
-      );
-    if (found) {
-      return { pullRequest: found };
+    for (const entry of page) {
+      const pullRequest = toPullRequest(listPullRequestsTool, entry, repository);
+      assertConfiguredRepository(entry, repository);
+      if (pullRequest.state !== "OPEN" || pullRequest.sourceBranch !== payload.sourceBranch) {
+        continue;
+      }
+      if (payload.targetBranch && requireText(listPullRequestsTool, entry, "destination.branch.name") !== payload.targetBranch) {
+        continue;
+      }
+      if (!comesFromFork(entry, repository)) {
+        return { pullRequest };
+      }
     }
   }
   return null;
@@ -240,13 +284,32 @@ function describeTrigger({ target = {} }) {
   return `${target.selector?.type ?? "default"}:${target.selector?.pattern ?? ""}`;
 }
 
+function isSignInLost(error) {
+  return error?.code === "MCP_SIGN_IN_REQUIRED";
+}
+
+/** Gives up on `promise` after `ms`; whatever it still does is ended with the session. */
+async function withTimeLimit(promise, ms) {
+  let timer;
+  const limit = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error("the server takes too long")), Math.max(0, ms));
+  });
+  promise.catch(() => {});
+  return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
+}
+
 /**
  * The latest pipeline of every trigger, for the commit the pull request stands at now. The result
  * of an older commit says nothing about the code under review.
+ *
+ * `gap` says why some may be missing, whatever the reason: what was read until then still counts.
+ * `isOrdered` is about what the server answered, not about what it was asked for.
  */
 async function listHeadPipelines(payload, session) {
-  const headCommit = requireText(getPullRequestTool, await readPullRequest(payload, session), "source.commit.hash");
-  const newestFirst = await session.declares(listPipelinesTool, "sort");
+  const pullRequest = await readPullRequest(payload, session);
+  const headCommit = requireText(getPullRequestTool, pullRequest, "source.commit.hash");
+  const oldestOfInterest = Date.parse(pullRequest.created_on) - pipelineMarginMs;
+  const endsAt = Date.now() + Math.min(maxPipelineReadingMs, session.timeLeft() / 2);
   const pages = readPages(
     session,
     listPipelinesTool,
@@ -254,21 +317,40 @@ async function listHeadPipelines(payload, session) {
     { idOf: (pipeline) => pipeline.uuid }
   );
   const found = [];
-  let readCount = 0;
-  let complete = true;
-  for await (const page of pages) {
-    readCount += 1;
-    if (page.length > 0 && !page.some((pipeline) => pipeline.target?.commit?.hash)) {
-      throw unknownShape(listPipelinesTool, "target.commit.hash is missing", page[0]);
+  let gap = "";
+  let seen = 0;
+  let isOrdered = false;
+  let lastTime = Infinity;
+  try {
+    for (let count = 1; ; count += 1) {
+      const { done, value: page } = await withTimeLimit(pages.next(), endsAt - Date.now());
+      if (done) {
+        break;
+      }
+      if (page.length > 0 && !page.some((pipeline) => pipeline.target?.commit?.hash)) {
+        throw unknownShape(listPipelinesTool, "target.commit.hash is missing", page[0]);
+      }
+      found.push(...page.filter((pipeline) => isSameCommit(pipeline.target?.commit?.hash, headCommit)));
+      for (const pipeline of page) {
+        const time = Date.parse(pipeline.created_on);
+        seen += 1;
+        // One pipeline alone shows no order.
+        isOrdered = time <= lastTime && (isOrdered || seen <= 2) && seen > 1;
+        lastTime = time;
+      }
+      if (isOrdered && lastTime < oldestOfInterest) {
+        break;
+      }
+      if (isOrdered && count >= maxPipelinePages) {
+        gap = `only the last ${count} pages of pipelines were read`;
+        break;
+      }
     }
-    const matching = page.filter((pipeline) => isSameCommit(pipeline.target?.commit?.hash, headCommit));
-    found.push(...matching);
-    // The pipelines of one commit sit together: an older one after them ends the search.
-    const isPast = found.length > 0 && page.length > 0 && !matching.includes(page.at(-1));
-    if (newestFirst && (isPast || readCount >= maxPipelinePages)) {
-      complete = isPast;
-      break;
+  } catch (error) {
+    if (isSignInLost(error)) {
+      throw error;
     }
+    gap = error.message;
   }
 
   const latest = new Map();
@@ -279,12 +361,15 @@ async function listHeadPipelines(payload, session) {
       latest.set(trigger, pipeline);
     }
   }
-  return { headCommit, pipelines: [...latest.entries()], complete };
+  return { headCommit, pipelines: [...latest.entries()], gap, isOrdered };
 }
 
 function toPipelineState({ state }) {
-  const name = requireText(listPipelinesTool, { state }, "state.name").toUpperCase();
-  return name === "COMPLETED" ? (pipelineStates[`${state.result?.name ?? ""}`.toUpperCase()] ?? "UNKNOWN") : "INPROGRESS";
+  const name = `${state?.name ?? ""}`.toUpperCase();
+  if (name !== "COMPLETED") {
+    return name ? "INPROGRESS" : "UNKNOWN";
+  }
+  return pipelineStates[`${state.result?.name ?? ""}`.toUpperCase()] ?? "UNKNOWN";
 }
 
 function toStatus([trigger, pipeline], { workspaceId, repoId }) {
@@ -307,31 +392,18 @@ function unknownStatus(key, description) {
 
 /** What is not known is reported as UNKNOWN: Exodia never claims a green build it has not seen. */
 async function listPullRequestStatuses(payload, session) {
-  const externalBuilds = unknownStatus("external-builds", "the Atlassian MCP server does not show the builds of other CI systems");
-  let result;
-  try {
-    result = await listHeadPipelines(payload, session);
-  } catch (error) {
-    // Refused by the server, e.g. because the repository does not use Pipelines, or too long to read.
-    if (error instanceof McpToolError && error.toolName === listPipelinesTool && error.code !== "unknown_response_shape") {
-      return { statuses: [unknownStatus("bitbucket-pipelines", `not readable: ${error.message}`), externalBuilds] };
-    }
-    throw error;
-  }
-
-  const { headCommit, pipelines, complete } = result;
-  const commit = headCommit.slice(0, 12);
+  const { headCommit, pipelines, gap, isOrdered } = await listHeadPipelines(payload, session);
+  const statuses = pipelines.map((entry) => toStatus(entry, resolveRepository(payload)));
+  // Without an order the pipelines that were not read may be the later ones.
+  const mayBeOutdated = gap && !isOrdered;
   return {
     statuses: [
-      ...(pipelines.length > 0
-        ? pipelines.map((entry) => toStatus(entry, resolveRepository(payload)))
-        : [
-            unknownStatus(
-              "bitbucket-pipelines",
-              complete ? `no pipeline has run for commit ${commit}` : `no recent pipeline has run for commit ${commit}`
-            )
-          ]),
-      externalBuilds
+      ...statuses.map((status) => (mayBeOutdated && status.state === "SUCCESSFUL" ? { ...status, state: "UNKNOWN" } : status)),
+      ...(gap ? [{ ...unknownStatus("bitbucket-pipelines", `not completely readable: ${gap}`), incomplete: true }] : []),
+      ...(!gap && statuses.length === 0
+        ? [unknownStatus("bitbucket-pipelines", `no pipeline has run for commit ${headCommit.slice(0, 12)}`)]
+        : []),
+      unknownStatus("external-builds", "the Atlassian MCP server does not show the builds of other CI systems")
     ]
   };
 }
@@ -342,10 +414,10 @@ async function readStepLog(session, args) {
     const log = isObject(data) ? data.log : texts.join("\n");
     return typeof log === "string" ? log : `[the log is not available: ${unknownShape(getStepLogTool, "no text", data).message}]`;
   } catch (error) {
-    if (error instanceof McpToolError) {
-      return `[the log is not available: ${error.message}]`;
+    if (isSignInLost(error)) {
+      throw error;
     }
-    throw error;
+    return `[the log is not available: ${error.message}]`;
   }
 }
 
@@ -398,9 +470,14 @@ export async function handleBitbucketRequest({ action, payload, session }) {
   }
 
   if (action === "pushBranch") {
-    await assertRemoteRepository(requireWorkspaceRoot(payload, action), resolveRepository(payload));
+    await assertRemoteRepository(requireWorkspaceRoot(payload, action), {
+      ...resolveRepository(payload),
+      allowedHosts: payload.allowedRemoteHosts
+    });
     // A pushed branch without a pull request is in the way of the next attempt, so look first.
-    await session.requireTools([createPullRequestTool]);
+    if (!payload.hasPullRequest) {
+      await session.requireTools([createPullRequestTool]);
+    }
   }
 
   const result = await handleGitWorktreeAction(action, payload);

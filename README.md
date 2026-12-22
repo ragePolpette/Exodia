@@ -116,7 +116,7 @@ This repository must stay free of real credentials, local runtime configs, run l
 
 ## Human Approval and Authorized Responders
 
-Interaction answers coming from Jira comments or Slack threads are only accepted when their author is listed in `interaction.allowedResponders`. Entries are matched case-insensitively against the Jira `accountId`, the email address, or the display name (Slack user ids work the same way). An empty list, which is the default, means that nobody can approve or answer through the interaction channels.
+Interaction answers coming from Jira comments or Slack threads are only accepted when their author is listed in `interaction.allowedResponders`. In a Jira ticket an entry is compared, case-insensitively, with the `accountId` and the email address of the author, never with the display name, which anybody can change. In Slack, use the user id. Jira often hides email addresses, so prefer account ids; `doctor` warns about entries that look like names. An empty list, which is the default, means that nobody can approve or answer through the interaction channels.
 
 ```json
 "interaction": {
@@ -127,7 +127,7 @@ Interaction answers coming from Jira comments or Slack threads are only accepted
 
 Additional rules:
 
-- candidate approvals require an explicit command at the start of the comment: `/exodia approve` or `/exodia reject`. The bare words `approve` and `reject` are also accepted when they are the first word of the comment. Informal replies such as `ok`, `go`, `yes`, or `no` are ignored.
+- candidate approvals require an explicit command at the start of the comment: `/exodia approve` or `/exodia reject`. The bare words `approve` and `reject` are also accepted when they are the first word of the comment. The command may be written in bold or as code, and `/exodia` may follow one mention, e.g. `@exodia /exodia approve`; a quoted command does not count. Informal replies such as `ok`, `go`, `yes`, or `no` are ignored.
 - clarifications can be prefixed with `/exodia answer`; the prefix is removed before the answer is used.
 - responses with a missing or unparsable timestamp, or written before the question was posted, are rejected.
 - the accepted author, timestamp, and source are stored in the workflow state (`approval.respondedBy`, `approval.respondedAt`, `approval.responseSource`) and listed under `Human approvals` in the final report.
@@ -300,25 +300,27 @@ Both adapters use one server, the official Atlassian MCP server version 2. Copy 
 }
 ```
 
-`workspaceId` and `repoId` are the two parts of `bitbucket.org/<workspaceId>/<repoId>`. The push address of `origin` in the worktree must end with the same two parts, otherwise Exodia refuses to push.
+`workspaceId` and `repoId` are the two parts of `bitbucket.org/<workspaceId>/<repoId>`. The push address of `origin` in the worktree must end with the same two parts and be on `bitbucket.org`, otherwise Exodia refuses to push. If your remote uses another host name, for example an alias of `~/.ssh/config`, list it in `adapters.bitbucket.mcp.allowedRemoteHosts` (`"local"` allows a folder of this computer).
 
-**State of this integration.** Exodia was tested against a stand-in server, never against the real service. The names of the tools come from Atlassian's documentation. Some argument names and the form of the Bitbucket answers do not, because Atlassian does not publish them. Start with `node src/cli.js doctor`: it compares the tools your account sees with what Exodia sends, without calling any of them. An answer in a form Exodia does not know is an error that names the fields received, never an empty list.
+**State of this integration.** Exodia was tested against a stand-in server, never against the real service. The names of the tools come from Atlassian's documentation. Some argument names and the form of the Bitbucket answers do not, because Atlassian does not publish them. Start with `node src/cli.js doctor`: it compares the tools your account sees with what Exodia sends, without calling any of them. A tool Exodia cannot do without is a failure; for the others a warning says what happens without them, for example "builds are reported as unknown". At the start of a run only the tools that run can need are checked. An answer in a form Exodia does not know is an error that names the fields received, never an empty list.
 
 Sign in with one of these:
 
 1. **Email address and API token** (recommended, and the way to go when the dashboard starts Exodia). The registry entry names two variables, `ATLASSIAN_EMAIL` and `ATLASSIAN_API_TOKEN`; the dashboard sets them from its vault. Both names must be in `mcpBridge.envPassthrough`, as in the examples. An administrator of your Atlassian organization must allow API tokens for the server. The key of a service account works too: use `bearer_token_env_var = "ATLASSIAN_SERVICE_ACCOUNT_KEY"` instead of the two lines, and add that name to `envPassthrough`.
-2. **Browser**, for command line use without the dashboard. Use the commented `mcp-remote` entry and sign in once in a terminal with the command shown there. `mcp-remote` stores the sign-in in your home directory and renews it. Exodia never opens a browser on its own.
+2. **Browser**, for command line use without the dashboard. Use the commented `mcp-remote` entry and sign in once in a terminal with the command shown there. `mcp-remote` stores the sign-in in your home directory (`~/.mcp-auth`) and renews it. Exodia starts only `mcp-remote` 0.19.0 or later with a fixed version, and adds `--device-code`, which keeps that version from opening a browser; any other program that leads to `mcp.atlassian.com` is refused. The stored sign-in is a file that every program of the same user can read, the agent and your test commands included. For unattended use, prefer the token.
 
 For Bitbucket, the workspace must be linked to an Atlassian organization, and its administrator must enable the permission groups `read_bitbucket` and `write_bitbucket`. If `doctor` finds the Jira tools but not the Bitbucket ones while you use a token, try the browser: the documentation says a token is enough, but one user has reported that it was not.
 
-When the sign-in is missing or expired, the cycle ends with `MCP_SIGN_IN_REQUIRED`, no ticket is marked as failed, and the next cycle tries again.
+When the sign-in is missing or expired, the cycle ends with `MCP_SIGN_IN_REQUIRED`, no ticket is marked as failed, and the next cycle tries again. When you are signed in but the account may not use a tool, the reason is `MCP_PERMISSION_DENIED` and names the permission group and the scope of the token; with a token, create a new one with the missing scope. The sign-in and reading pull requests are tried before the first paid call; whether the account may write shows only when it writes. When paid work is lost all the same, the ticket becomes `deferred_unavailable`, waits longer each time, and after `unattended.maxAttemptsPerTicket` attempts is left to a person.
+
+When a branch was pushed but its pull request could not be opened, `cycle` and `serve` try again in every cycle, without a paid call and without a second push. Until it works no new ticket is started (`pull_requests_not_opened`) if Bitbucket was unavailable or refused the permission. You can also open the pull request by hand: Exodia takes it over. The `run` and `execute` commands do not keep this state; open the pull request by hand after such a run.
 
 What to know about reviews and builds:
 
 - `followUp.allowedReviewers` takes Atlassian account ids (or uuids), not names. The default is `interaction.allowedResponders`, so put account ids there.
 - Answers to a review comment are posted in its thread.
 - Exodia never merges, approves, or declines a pull request.
-- Only Bitbucket Pipelines of the current commit are read. The server has no tool for the results of an external CI such as Jenkins: they are reported as `UNKNOWN` and start no work. Write a review comment to have such a failure fixed.
+- Only Bitbucket Pipelines of the current commit are read. When they cannot be read, the review goes on and the item in `/admin/items` says that the state of the builds is unknown. The server has no tool for the results of an external CI such as Jenkins: they are reported as `UNKNOWN` and start no work. Write a review comment to have such a failure fixed.
 
 Coming from an older configuration: set `server` to `atlassian` in both adapters, replace `repository`, `repositoryId`, and `project` of the Bitbucket adapter with `workspaceId` and `repoId`, and merge the two old entries of `mcpBridge.allowedActionsByServer` into one named `atlassian`. Exodia refuses to start until this is done.
 

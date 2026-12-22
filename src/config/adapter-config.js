@@ -138,8 +138,12 @@ export function normalizeAtlassianConfig({ jira, bitbucket }, mcpBridge) {
   const bitbucketMcp = {
     ...bitbucket.mcp,
     workspaceId: text(bitbucket.mcp?.workspaceId),
-    repoId: text(bitbucket.mcp?.repoId)
+    repoId: text(bitbucket.mcp?.repoId),
+    allowedRemoteHosts: bitbucket.mcp?.allowedRemoteHosts ?? []
   };
+  if (!Array.isArray(bitbucketMcp.allowedRemoteHosts) || !bitbucketMcp.allowedRemoteHosts.every((host) => text(host))) {
+    throw new Error('adapters.bitbucket.mcp.allowedRemoteHosts must be a list of host names, or "local" for a folder of this computer');
+  }
   if (mcpBridge?.mode === "external" && bitbucket.kind === "mcp") {
     assertRepositorySegment("workspaceId", bitbucketMcp.workspaceId);
     assertRepositorySegment("repoId", bitbucketMcp.repoId);

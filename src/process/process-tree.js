@@ -80,6 +80,34 @@ export function terminateProcessTree(child, { platform = process.platform, spawn
   }
 }
 
+/**
+ * Closes a local server and everything it started. `close` asks it to end; what is still there after
+ * `graceMs` is ended. A launcher such as npx may leave the real server running behind it.
+ */
+export async function closeProcessTree(pid, close, { graceMs = 1000, platform = process.platform } = {}) {
+  if (platform === "win32") {
+    // Only while the launcher lives does Windows know what it started.
+    terminateProcessTree({ pid });
+    await waitForTerminations();
+    await close();
+    return;
+  }
+
+  // Read before the launcher ends, for the same reason as above.
+  const pids = [pid, ...listDescendants(pid, readProcessTable())];
+  const closing = close();
+  const deadline = Date.now() + graceMs;
+  let alive = pids;
+  while (alive.length > 0 && Date.now() < deadline) {
+    await new Promise((resolve) => {
+      setTimeout(resolve, pollIntervalMs);
+    });
+    alive = signalAll(alive, 0);
+  }
+  await endDescendants(alive);
+  await closing;
+}
+
 /** Resolves when every process ended by terminateProcessTree() is gone. */
 export async function waitForTerminations() {
   await Promise.all(pendingTerminations);

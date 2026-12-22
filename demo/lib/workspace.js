@@ -60,7 +60,11 @@ function buildConfig({ root, worktree, registryFile, agentLog, port, options, us
     adapters: {
       jira: { kind: "mcp", mcp: { server: "atlassian", cloudId: "sandbox", jql: "project = SHOP AND statusCategory != Done" } },
       llmMemory: { kind: "mcp", mcp: { server: "llm-memory", projectId: options.memoryProject } },
-      bitbucket: { kind: "mcp", mcp: { server: "atlassian", workspaceId, repoId: repoTarget, workspaceRoot: worktree } }
+      bitbucket: {
+        kind: "mcp",
+        // The origin of the sandbox is a folder of this computer, not bitbucket.org.
+        mcp: { server: "atlassian", workspaceId, repoId: repoTarget, workspaceRoot: worktree, allowedRemoteHosts: ["local"] }
+      }
     },
     agentRuntime: {
       enabled: true,

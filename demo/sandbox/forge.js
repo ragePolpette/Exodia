@@ -42,7 +42,8 @@ function describeUser(name) {
 }
 
 function describePullRequest(pullRequest, originPath) {
-  const describeBranch = (name) => ({ branch: { name }, commit: { hash: findCommit(originPath, name) } });
+  const repository = { type: "repository", full_name: "demo/invoice-kit" };
+  const describeBranch = (name) => ({ branch: { name }, commit: { hash: findCommit(originPath, name) }, repository });
   return {
     type: "pullrequest",
     id: pullRequest.id,

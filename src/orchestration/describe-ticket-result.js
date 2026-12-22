@@ -26,6 +26,10 @@ function describeExecution(entry, dryRun) {
   if (entry.reasonCode === "worktree_claimed") {
     return result("execution", "triaged", entry.reason, { reasonCode: entry.reasonCode });
   }
+  if (entry.pendingPullRequest) {
+    // Paid and pushed: only the pull request is left, which PendingPullRequests opens.
+    return result("execution", entry.status, entry.reason, { ...extras, pendingPullRequest: entry.pendingPullRequest });
+  }
   if (entry.status === "failed") {
     const code = entry.runtimeDiagnostics?.code ?? "";
     return result("execution", "failed", entry.reason, { ...extras, reasonCode: code, retry: retryFor(code) });

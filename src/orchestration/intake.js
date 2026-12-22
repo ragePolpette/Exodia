@@ -31,6 +31,7 @@ export class TicketIntake {
     this.workItems = workItems;
     this.emit = emit;
     this.worked = [];
+    this.paid = new Set();
   }
 
   async run() {
@@ -101,24 +102,46 @@ export class TicketIntake {
     if (!this.worked.includes(ticketKey)) {
       return;
     }
+    this.paid.add(ticketKey);
     const repoTarget = input.mapping?.repoTarget ?? input.ticket.repoTarget ?? "";
     await this.workItems.update(ticketKey, { phase, ...(isKnownRepo(repoTarget) ? { repoTarget } : {}) });
   }
 
+  /**
+   * A server that is gone says nothing about the ticket. But when paid work was lost with it, the
+   * next cycle would pay for the same loss: such a deferral waits longer each time and has an end.
+   */
+  describeDeferral(item, { status, reason, reasonCode }) {
+    if (status !== "deferred_unavailable" || !this.paid.has(item.ticketKey)) {
+      return { status, reason, attempts: item.attempts };
+    }
+    const attempts = nextAttempt(item.attempts, "failed");
+    const isLast = attempts.count >= this.context.config.unattended.maxAttemptsPerTicket;
+    const event = { level: "WARN", ticketKey: item.ticketKey, reasonCode };
+    if (isLast) {
+      this.emit("ticket.blocked", { ...event, status: "needs_human" });
+      return { status: "needs_human", reason: `given up after ${attempts.count} paid attempts: ${reason}`, attempts };
+    }
+    this.emit("ticket.deferred", { ...event, status });
+    return { status, reason, attempts };
+  }
+
   async recordResult(summary, ticketKey, { awaiting, awaitingBefore }) {
-    const { status, phase, reason, retry, reasonCode, memoryItems, branchName = "", pullRequestUrl = "" } =
+    const { status, phase, reason, retry, reasonCode, memoryItems, branchName = "", pullRequestUrl = "", pendingPullRequest = null } =
       describeTicketResult({ summary, ticketKey, awaiting: awaiting.has(ticketKey) });
     const item = await this.workItems.get(ticketKey);
     const repoTarget = summary.triage.find((entry) => entry.ticket_key === ticketKey)?.repo_target;
-    const attempts = isDeferredStatus(status) ? item.attempts : nextAttempt(item.attempts, retry);
+    const settled =
+      isDeferredStatus(status) && !pendingPullRequest
+        ? this.describeDeferral(item, { status, reason, reasonCode })
+        : { status, reason, attempts: nextAttempt(item.attempts, retry) };
     await this.workItems.update(ticketKey, {
       phase,
-      status,
-      reason,
+      ...settled,
       branchName,
       pullRequestUrl,
       memoryItems,
-      attempts,
+      pendingPullRequest,
       ...(repoTarget ? { repoTarget } : {})
     });
 
@@ -132,6 +155,9 @@ export class TicketIntake {
       this.emit("ticket.failed", { level: "ERROR", ...event });
     } else if (status === "blocked" || status === "needs_human") {
       this.emit("ticket.blocked", { level: "WARN", ...event });
+    }
+    if (pendingPullRequest && status !== "failed") {
+      this.emit("ticket.deferred", { level: "WARN", ...event });
     }
     if (status === "pr_opened" && !this.context.dryRun) {
       this.emit("pr.opened", { ticketKey, status, pullRequestUrl: toPublicUrl(pullRequestUrl) });
@@ -149,7 +175,8 @@ export class TicketIntake {
       }
 
       if (isDeferredError(error)) {
-        await this.workItems.update(ticketKey, { status: deferredStatusOf(error), reason: error.message });
+        const deferral = { status: deferredStatusOf(error), reason: error.message, reasonCode: error.code };
+        await this.workItems.update(ticketKey, this.describeDeferral(await this.workItems.get(ticketKey), deferral));
         continue;
       }
 

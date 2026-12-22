@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 
 import { handleBridgeRequest, parsePorcelainZ } from "../src/mcp/bridge-core.js";
-import { parseRemoteRepository } from "../src/mcp/git-worktree.js";
+import { parseRemoteHost, parseRemoteRepository } from "../src/mcp/git-worktree.js";
 import { startFakeAtlassian } from "./helpers/fake-atlassian.js";
 
 const execFileAsync = promisify(execFile);
@@ -174,9 +174,28 @@ test("a remote is recognised by its last two segments, however it is written", (
   }
 });
 
+test("the host of a remote is read from every kind of address", () => {
+  const hosts = {
+    "https://user:word@bitbucket.org/acme/web.git": "bitbucket.org",
+    "ssh://git@altssh.bitbucket.org:443/acme/web.git": "altssh.bitbucket.org",
+    "git@Bitbucket.org:acme/web.git": "bitbucket.org",
+    "work-alias:acme/web.git": "work-alias",
+    "https://bitbucket.org.example.invalid/acme/web": "bitbucket.org.example.invalid",
+    "https://bitbucket.org@example.invalid/acme/web": "example.invalid",
+    "C:\\repos\\acme\\web.git": "local",
+    "C:/repos/acme/web.git": "local",
+    "/srv/acme/web.git": "local",
+    "../acme/web.git": "local",
+    "file:///srv/acme/web.git": "local"
+  };
+  for (const [address, host] of Object.entries(hosts)) {
+    assert.equal(parseRemoteHost(address), host, address);
+  }
+});
+
 test("pushBranch refuses a remote that is not the configured repository, and a server that cannot open the pull request", async (t) => {
   const { origin, worktree, registryFile, request } = await createWorktreeFixture();
-  const payload = { workspaceRoot: worktree, branchName: "fix/GEN-9-demo", workspaceId: "acme", repoId: "web" };
+  const payload = { workspaceRoot: worktree, branchName: "fix/GEN-9-demo", workspaceId: "acme", repoId: "web", allowedRemoteHosts: ["local"] };
   const pushed = () => git(origin, ["for-each-ref", "--format=%(refname:short)", "refs/heads"]);
   await git(worktree, ["checkout", "-b", payload.branchName]);
 
@@ -187,7 +206,14 @@ test("pushBranch refuses a remote that is not the configured repository, and a s
     assert.doesNotMatch(error.message, /hidden-word/);
     return true;
   });
+  await git(worktree, ["remote", "set-url", "--push", "origin", "https://user:hidden-word@git.example.invalid/acme/web.git"]);
+  await assert.rejects(request("pushBranch", payload), (error) => {
+    assert.match(error.message, /is on git\.example\.invalid, not on bitbucket\.org.*allowedRemoteHosts/);
+    assert.doesNotMatch(error.message, /hidden-word/);
+    return true;
+  });
   await git(worktree, ["remote", "set-url", "--push", "origin", origin]);
+  await assert.rejects(request("pushBranch", { ...payload, allowedRemoteHosts: [] }), /is on local, not on bitbucket\.org/);
 
   const incomplete = await startFakeAtlassian({}, { schemas: {} });
   t.after(() => incomplete.close());

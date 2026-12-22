@@ -23,6 +23,17 @@ test("approval decisions require an anchored explicit command", () => {
   assert.equal(resolveApprovalDecision("/exodia answer approve"), "");
 });
 
+test("a command may be emphasized and follow one mention, but not a quote or other words", () => {
+  for (const text of ["**/exodia approve**", "`/exodia approve`", "@exodia /exodia approve", "[~accountid:712020:abc] /exodia approve", "[@Exodia Bot](https://example.invalid/people/1), **/exodia approve**", "**approve**", "_approve_ thanks"]) {
+    assert.equal(resolveApprovalDecision(text), "approved", text);
+  }
+  for (const text of ["> /exodia approve", "> **approve**", "@one @two /exodia approve", "@exodia approve", "he said /exodia approve", "/exodia approved", "**approved**"]) {
+    assert.equal(resolveApprovalDecision(text), "", text);
+  }
+  assert.equal(parseInteractionCommand("**/exodia answer** use *core*").body, "use *core*");
+  assert.equal(parseInteractionCommand("/exodia answer **core-app**").body, "**core-app**");
+});
+
 test("answer commands expose the body without the prefix", () => {
   assert.deepEqual(parseInteractionCommand("/exodia answer the repo is core-app"), {
     command: "answer",
@@ -31,7 +42,7 @@ test("answer commands expose the body without the prefix", () => {
   assert.equal(parseInteractionCommand("plain clarification").command, "");
 });
 
-test("responder authorization matches account id, email or display name and denies by default", () => {
+test("responder authorization matches ids, in a ticket never the display name, and denies by default", () => {
   const response = normalizeInteractionResponse(
     {
       text: "/exodia approve",
@@ -45,7 +56,8 @@ test("responder authorization matches account id, email or display name and deni
   assert.equal(isAuthorizedResponder(response, undefined), false);
   assert.equal(isAuthorizedResponder(response, ["557058:abc"]), true);
   assert.equal(isAuthorizedResponder(response, ["lead@example.invalid"]), true);
-  assert.equal(isAuthorizedResponder(response, ["team lead"]), true);
+  assert.equal(isAuthorizedResponder(response, ["team lead"]), false, "anybody can call himself like that");
+  assert.equal(isAuthorizedResponder({ ...response, source: "slack" }, ["team lead"]), true);
   assert.equal(isAuthorizedResponder(response, ["someone-else"]), false);
 });
 

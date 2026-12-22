@@ -13,7 +13,6 @@
       },
       "mcp": {
         "server": "atlassian",
-       "cloudId": "your-site.atlassian.net",
         "cloudId": "your-site.atlassian.net",
         "jql": "project = YOUR_PROJECT AND statusCategory != Done ORDER BY created DESC",
         "filterId": "",

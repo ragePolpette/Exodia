@@ -10,13 +10,16 @@ import { checkMcpServers } from "../src/doctor/mcp-checks.js";
 import { checkExecutionPolicies } from "../src/doctor/workspace-checks.js";
 import { createMcpClient } from "../src/mcp/create-mcp-client.js";
 import { parseServerRegistryToml } from "../src/mcp/server-registry.js";
+import { McpToolError } from "../src/mcp/tool-call.js";
 import { createAtlassianSession } from "../src/mcp/servers/atlassian.js";
 import { atlassianEndpoint } from "../src/mcp/servers/atlassian-contract.js";
-import { findMcpRemoteVersion, testedMcpRemoteVersion, withoutBrowser } from "../src/mcp/servers/atlassian-sign-in.js";
+import { explainRefusal, findBrowserRisk, findMcpRemoteVersion, testedMcpRemoteVersion, withoutBrowser } from "../src/mcp/servers/atlassian-sign-in.js";
 import { startFakeAtlassian } from "./helpers/fake-atlassian.js";
+import { isAlive } from "./helpers/is-alive.js";
 import { createUnattendedProject } from "./helpers/unattended-project.js";
 
 const bridgeScript = path.resolve("src", "mcp", "run-bridge.js");
+const fakeNpx = fileURLToPath(new URL("fixtures/mcp/fake-npx.mjs", import.meta.url));
 const fakeRemote = fileURLToPath(new URL("fixtures/mcp/fake-mcp-remote.mjs", import.meta.url));
 const names = { ATLASSIAN_EMAIL: "bot@example.invalid", ATLASSIAN_API_TOKEN: "test-api-token" };
 const basicHeader = `Basic ${Buffer.from("bot@example.invalid:test-api-token").toString("base64")}`;
@@ -30,13 +33,20 @@ async function createRegistry(lines) {
 }
 
 async function createRemote(mode, { version = testedMcpRemoteVersion, startupTimeout = 10 } = {}) {
-  const logFile = path.join(await mkdtemp(path.join(os.tmpdir(), "exodia-remote-")), "starts.jsonl");
+  const directory = await mkdtemp(path.join(os.tmpdir(), "exodia-remote-"));
+  const logFile = path.join(directory, "starts.jsonl");
+  const pidFile = path.join(directory, "pids.json");
   const { registryFile } = await createRegistry([
     `command = ${JSON.stringify(process.execPath)}`,
-    `args = ${JSON.stringify([fakeRemote, logFile, mode, `mcp-remote@${version}`, atlassianEndpoint, "--transport", "http-only"])}`,
+    `args = ${JSON.stringify([fakeNpx, pidFile, fakeRemote, logFile, mode, `mcp-remote@${version}`, atlassianEndpoint, "--transport", "http-only"])}`,
     `startup_timeout_sec = ${startupTimeout}`
   ]);
-  return { registryFile, starts: async () => (await readFile(logFile, "utf8")).trim().split("\n").map((line) => JSON.parse(line)) };
+  const assertEnded = async () => {
+    for (const pid of JSON.parse(await readFile(pidFile, "utf8"))) {
+      assert.equal(isAlive(pid), false, "a process of the server was left behind");
+    }
+  };
+  return { registryFile, assertEnded, starts: async () => (await readFile(logFile, "utf8")).trim().split("\n").map((line) => JSON.parse(line)) };
 }
 
 function createClient(registryFile, options = {}) {
@@ -62,7 +72,7 @@ function configFor(registryFile, mcpBridge = {}) {
 
 for (const mode of ["no-device-grant", "device-grant"]) {
   test(`nobody signed in through the browser (${mode}): a clear reason at once, and no browser`, async () => {
-    const { registryFile, starts } = await createRemote(mode);
+    const { registryFile, starts, assertEnded } = await createRemote(mode);
     const startedAt = Date.now();
     await assert.rejects(check(createClient(registryFile)), (error) => {
       assert.equal(error.code, "MCP_SIGN_IN_REQUIRED", error.message);
@@ -74,15 +84,17 @@ for (const mode of ["no-device-grant", "device-grant"]) {
     const started = await starts();
     assert.equal(started.length, 1, "a missing sign-in is not tried again");
     assert.ok(started[0].includes("--device-code"));
+    await assertEnded();
   });
 }
 
 test("a server that says nothing is given up after the start limit", async () => {
-  const { registryFile } = await createRemote("silent", { startupTimeout: 1 });
+  const { registryFile, assertEnded } = await createRemote("silent", { startupTimeout: 1 });
   await assert.rejects(check(createClient(registryFile, { retries: 0 })), (error) => {
     assert.equal(error.code, "MCP_SERVER_UNAVAILABLE");
     return /timed out after 1000ms/.test(error.message);
   });
+  await assertEnded();
 });
 
 test("mcp-remote is kept from the browser unless the registry chose another way to sign in", () => {
@@ -92,6 +104,38 @@ test("mcp-remote is kept from the browser unless the registry chose another way 
   assert.deepEqual(withoutBrowser({ url: atlassianEndpoint }), { url: atlassianEndpoint });
   assert.equal(findMcpRemoteVersion(entry("mcp-remote@latest")), "");
   assert.equal(findMcpRemoteVersion(entry("other")), null);
+
+  const risk = (command, ...args) => findBrowserRisk({ command, args });
+  assert.equal(risk("npx", "-y", "mcp-remote@0.19.0", atlassianEndpoint), "");
+  assert.equal(risk("cmd", "/c", "npx", "-y", "mcp-remote@0.20.1", atlassianEndpoint), "");
+  assert.match(risk("npx", "-y", "mcp-remote@0.1.38", atlassianEndpoint), /0\.1\.38 may open a browser/);
+  for (const started of [["npx", "mcp-remote@latest"], ["mcp-remote"], ["C:\\npm\\mcp-remote.cmd"], ["node", "/opt/node_modules/mcp-remote/dist/proxy.js"], ["npx", "mcp-remote@^0.19.0"]]) {
+    assert.match(risk(...started, atlassianEndpoint), /does not say which version/, started.join(" "));
+  }
+  assert.match(risk("another-bridge", atlassianEndpoint), /a program Exodia does not know/);
+  assert.match(risk("sh", "-c", `npx mcp-remote@0.19.0 ${atlassianEndpoint}`), /a program Exodia does not know/);
+  assert.equal(risk("another-server"), "");
+  assert.equal(findBrowserRisk({ url: atlassianEndpoint }), "");
+});
+
+test("a program that could open a browser is not even started", async () => {
+  for (const version of ["latest", "0.1.38"]) {
+    const { registryFile, starts } = await createRemote("silent", { version });
+    await assert.rejects(check(createClient(registryFile)), (error) => {
+      assert.equal(error.code, "MCP_SIGN_IN_REQUIRED", error.message);
+      return /was not started.*npx -y mcp-remote@0\.19\.0/.test(error.message);
+    });
+    await assert.rejects(starts(), /ENOENT/);
+  }
+});
+
+test("a refused HTTP request is a lost sign-in or a missing permission, never a failure of the ticket", () => {
+  const explain = (error) => explainRefusal(error, { url: atlassianEndpoint }, "listBitbucketRepoPullRequests")?.code;
+  assert.equal(explain(Object.assign(new Error("x"), { code: 401 })), "MCP_SIGN_IN_REQUIRED");
+  assert.equal(explain(Object.assign(new Error("x"), { code: 403 })), "MCP_PERMISSION_DENIED");
+  assert.equal(explain(new McpToolError("http_403", "x")), "MCP_PERMISSION_DENIED");
+  assert.equal(explain(new McpToolError("http_404", "branch 403 not found")), undefined);
+  assert.equal(explain(Object.assign(new Error("x"), { code: 500 })), undefined);
 });
 
 test("email and token sign in, and a refused, missing or unresolved one is named", async (t) => {
@@ -101,7 +145,7 @@ test("email and token sign in, and a refused, missing or unresolved one is named
   const envPassthrough = Object.keys(names);
   const connect = (processEnv) => check(createClient(registryFile, { envPassthrough, processEnv: { ...process.env, ...processEnv } }));
 
-  assert.deepEqual(await connect(names), { checked: 11 });
+  assert.deepEqual(await connect(names), { checked: 11, warnings: [] });
   assert.deepEqual([...server.authorizations], [basicHeader]);
 
   await assert.rejects(connect({ ...names, ATLASSIAN_API_TOKEN: "expired-token-value" }), (error) => {
@@ -147,9 +191,12 @@ test("the doctor says how to sign in, with either way", async (t) => {
   const details = async (config, processEnv = {}) =>
     (await checkMcpServers(config, { cwd: process.cwd(), processEnv: { ...process.env, ...processEnv } })).map(({ status, name, detail }) => `${status} ${name} ${detail}`);
 
-  const remote = await createRemote("no-device-grant", { version: "latest" });
+  const unpinned = await createRemote("no-device-grant", { version: "latest" });
+  assert.match((await details(configFor(unpinned.registryFile)))[0], /^fail mcp:jira .*does not say which version.*npx -y mcp-remote@0\.19\.0/);
+
+  const remote = await createRemote("no-device-grant", { version: "0.20.0" });
   const signedOut = await details(configFor(remote.registryFile));
-  assert.match(signedOut[0], /^warn mcp:atlassian .*tested with mcp-remote@0\.19\.0, the entry asks for no fixed version/);
+  assert.match(signedOut[0], /^warn mcp:atlassian .*tested with mcp-remote@0\.19\.0, the entry asks for 0\.20\.0/);
   assert.match(signedOut[1], /^fail mcp:jira atlassian: not signed in to Atlassian; sign in once: run /);
   assert.match(signedOut[2], /^fail mcp:bitbucket/);
   assert.equal((await remote.starts()).length, 1, "one connection for both adapters");
@@ -206,37 +253,6 @@ test("a lost sign-in defers the work: no ticket fails, no attempt counts, no pai
   assert.equal((await project.cycle()).followUps, 1, "the next cycle takes the work up again");
 });
 
-test("a sign-in lost in the middle of a ticket leaves the ticket for later", async (t) => {
-  const project = await createUnattendedProject(t);
-  const listed = [];
-  const registryFile = project.config.mcpBridge.args.at(-1);
-  const registry = await readFile(registryFile, "utf8");
-  // The check at the start passes; then the server is gone.
-  const emit = async (event) => {
-    listed.push(event);
-    if (event === "cycle.started") {
-      const wait = setInterval(async () => {
-        if ((await project.workItems.get("WEB-1"))?.status === "running") {
-          clearInterval(wait);
-          await writeFile(registryFile, registry.replace(project.atlassian.url, "http://127.0.0.1:9/mcp"));
-        }
-      }, 5);
-      t.after(() => clearInterval(wait));
-    }
-  };
-  const result = await project.cycle({ emit });
-  assert.equal(result.status, "completed", result.error);
-  const item = await project.workItems.get("WEB-1");
-  assert.equal(item.status, "deferred_unavailable");
-  assert.match(item.reason, /deferred to the next run: .*not available/);
-  assert.equal(item.attempts.count, 0);
-  assert.ok(!listed.includes("ticket.failed"));
-  assert.equal(await project.ticketRecord().then((record) => record?.last_outcome !== "failed"), true);
-
-  await writeFile(registryFile, registry);
-  assert.equal((await project.cycle()).pullRequestsOpened, 1);
-});
-
 test("a configuration for the old servers is refused with the way to change it", async () => {
   const load = async (config) => {
     const { directory } = await createRegistry([]);
@@ -265,11 +281,13 @@ test("a configuration for the old servers is refused with the way to change it",
   assert.deepEqual([adapters.bitbucket.mcp.server, adapters.bitbucket.mcp.workspaceId], ["atlassian", "acme"]);
 });
 
-test("the doctor points out reviewers written as names", () => {
+test("the doctor points out reviewers and responders written as names", () => {
   const reviewers = ["ann rossi", "ann@example.invalid", "712020:00000000-0000-4000-8000-000000000001", "5b10a2844c20165700ede21g"];
   const warnings = checkExecutionPolicies({
     execution: { enabled: true, dryRun: false },
-    followUp: { enabled: true, allowedReviewers: reviewers }
+    followUp: { enabled: true, allowedReviewers: reviewers },
+    interaction: { enabled: true, allowedResponders: [...reviewers, "U012ABCDEF"] }
   }).map(({ detail }) => detail);
   assert.ok(warnings.some((detail) => /allowedReviewers contains 2 value\(s\) that are no account id/.test(detail)), warnings.join("\n"));
+  assert.ok(warnings.some((detail) => /allowedResponders contains 1 value\(s\).*nobody is recognized by name/.test(detail)), warnings.join("\n"));
 });

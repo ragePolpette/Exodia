@@ -8,6 +8,35 @@ const ticketFields = ["summary", "description", "issuetype", "priority", "status
 const commentsPerPage = 50;
 const maxCommentPages = 40;
 
+/** A document that arrives as text, or the text itself. */
+function parseDocument(value) {
+  if (typeof value !== "string" || !value.trimStart().startsWith("{")) {
+    return value;
+  }
+  try {
+    const parsed = JSON.parse(value);
+    return parsed?.type === "doc" ? parsed : value;
+  } catch {
+    return value;
+  }
+}
+
+/**
+ * Takes back the escapes of a server that turns a comment into markdown: "\[Interaction 1\]" is
+ * the "[Interaction 1]" a person sees. Code is not escaped, so it stays as it is.
+ */
+function unescapeMarkdown(text) {
+  return text
+    .split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/)
+    .map((part, index) => (index % 2 === 1 ? part : part.replace(/\\([!-/:-@[-`{-~])/g, "$1")))
+    .join("");
+}
+
+function toCommentText(body) {
+  const document = parseDocument(body);
+  return typeof document === "string" ? unescapeMarkdown(document) : adfToPlainText(document);
+}
+
 function adfToPlainText(value) {
   if (typeof value === "string") {
     return value;
@@ -41,7 +70,7 @@ function toJiraTicket(issue) {
     key,
     projectKey: issue.fields.project?.key ?? key.split("-")[0],
     summary: requireText(searchTool, issue, "fields.summary"),
-    description: adfToPlainText(issue.fields.description),
+    description: adfToPlainText(parseDocument(issue.fields.description)),
     issueType: issue.fields.issuetype?.name ?? "",
     priority: issue.fields.priority?.name ?? "",
     status: issue.fields.status?.name ?? "",
@@ -56,7 +85,7 @@ function toJiraComment(comment) {
   }
   return {
     id: `${comment.id}`.trim(),
-    text: adfToPlainText(comment.body),
+    text: toCommentText(comment.body),
     createdAt: comment.created ?? "",
     author: comment.author?.displayName ?? "",
     authorId: comment.author?.accountId ?? "",
@@ -81,9 +110,10 @@ function requireCloudId(payload) {
   return cloudId;
 }
 
-async function listComments(payload, callTool) {
+async function listComments(payload, callTool, prepare) {
   const comments = [];
   const findFresh = createPageGuard(listCommentsTool, maxCommentPages);
+  const sent = await prepare(listCommentsTool, { startAt: commentsPerPage, maxResults: commentsPerPage });
   let startAt = 0;
   for (;;) {
     const data = readObject(
@@ -104,10 +134,18 @@ async function listComments(payload, callTool) {
     if (page.length === 0 || data.isLast === true || startAt >= (data.total ?? Number.POSITIVE_INFINITY)) {
       return { comments };
     }
+    if (sent.startAt === undefined) {
+      if (data.total === undefined && page.length < (sent.maxResults ?? 0)) {
+        return { comments };
+      }
+      throw new McpToolError("paging_unsupported", `${listCommentsTool} has more results than Exodia can ask for`, {
+        toolName: listCommentsTool
+      });
+    }
   }
 }
 
-export async function handleJiraRequest({ action, payload, callTool }) {
+export async function handleJiraRequest({ action, payload, callTool, prepare = async (_name, values) => values }) {
   if (action === "addTicketComment") {
     // Without a comment id the tool adds a comment; Exodia never sends one, so it never edits.
     const { data } = unwrapToolResult(
@@ -125,7 +163,7 @@ export async function handleJiraRequest({ action, payload, callTool }) {
   }
 
   if (action === "listTicketComments") {
-    return listComments(payload, callTool);
+    return listComments(payload, callTool, prepare);
   }
 
   const data = readObject(

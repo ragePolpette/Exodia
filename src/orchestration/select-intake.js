@@ -54,6 +54,7 @@ export function selectIntakeTickets({
     .filter((ticket) => {
       if (
         ticket.interactionState?.status === "awaiting_response" ||
+        itemByTicket.get(ticket.key)?.pendingPullRequest ||
         ["open", "needs_human"].includes(itemByTicket.get(ticket.key)?.followUp?.state) ||
         (workflowByTicket.get(ticket.key)?.state === "awaiting_human_approval" && !hasApprovalAnswer(ticket))
       ) {

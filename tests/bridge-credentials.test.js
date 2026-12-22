@@ -38,10 +38,10 @@ async function freePort() {
 }
 
 /** Preflight commands and git hooks that write down the environment they were started with. */
-async function createProject(t, atlassianOptions = {}) {
+async function createProject(t, atlassianOptions = {}, { lines = registryLines, names = Object.keys(credentials) } = {}) {
   const port = await freePort();
   const project = await createUnattendedProject(t, {
-    registryLines,
+    registryLines: lines,
     atlassianOptions: { requiredHeader: `Basic ${encoded}`, refusal: "refused:", ...atlassianOptions },
     overrides: { unattended: { http: { port } } }
   });
@@ -60,7 +60,7 @@ async function createProject(t, atlassianOptions = {}) {
   }
 
   const config = JSON.parse(await readFile(project.configPath, "utf8"));
-  config.mcpBridge.envPassthrough = Object.keys(credentials);
+  config.mcpBridge.envPassthrough = names;
   config.logging.level = "debug";
   config.verification.allowedCommandPrefixes = [["node", portable(dump)]];
   config.verification.preflightCommands = [{ label: "dump", command: "node", args: [portable(dump), "preflight"] }];
@@ -129,6 +129,23 @@ test("serve works with the two variables, and nothing but the bridge sees their 
     assertClean(content, file);
   }
   assertClean(service.output, "the output of serve");
+});
+
+test("variables with other names, taken from the registry, are kept from everybody else too", async (t) => {
+  const lines = ['basic_user_env_var = "MY_SITE_USER"', 'basic_token_env_var = "MY_SITE_KEY"'];
+  const project = await createProject(t, {}, { lines, names: ["MY_SITE_USER", "MY_SITE_KEY"] });
+  for (const flags of [[], ["--ignore-lock"]]) {
+    await promisify(execFile)(process.execPath, [cli, "run", "--config", project.configPath, "--real-run", ...flags], {
+      env: { ...process.env, MY_SITE_USER: email, MY_SITE_KEY: token }
+    });
+  }
+  assert.equal(project.state.pullRequests.length, 1);
+  assert.deepEqual([...project.atlassian.authorizations], [`Basic ${encoded}`]);
+  assertClean(JSON.stringify(await project.claude.calls()), "a call of the agent");
+  assert.ok((await readdir(project.seen)).includes("preflight"));
+  for (const [file, content] of await readTree(project.root)) {
+    assertClean(content, file);
+  }
 });
 
 test("a refusal that repeats the credentials is reported without them", async (t) => {

@@ -66,16 +66,40 @@ export function parseRemoteRepository(address) {
   return segments.slice(-2).join("/").replace(/\.git$/i, "").toLowerCase();
 }
 
+const bitbucketHosts = ["bitbucket.org", "altssh.bitbucket.org"];
+
+/** The host of a remote, or "local" for a folder of this computer. */
+export function parseRemoteHost(address) {
+  const text = `${address ?? ""}`.trim();
+  if (/^file:/i.test(text)) {
+    return "local";
+  }
+  if (/^[a-z][a-z\d+.-]*:\/\//i.test(text)) {
+    return URL.canParse(text) ? new URL(text).hostname.toLowerCase() : "";
+  }
+  // git@host:path. A single letter before the colon is a Windows drive.
+  const host = /^(?:[^@/\\]+@)?([^:/\\]{2,}):/.exec(text)?.[1];
+  return host ? host.toLowerCase() : "local";
+}
+
 /** The pull request is opened in the configured repository: the branch must not be pushed to another one. */
-export async function assertRemoteRepository(workspaceRoot, { workspaceId, repoId }) {
+export async function assertRemoteRepository(workspaceRoot, { workspaceId, repoId, allowedHosts = [] }) {
   const configured = `${workspaceId}/${repoId}`;
-  const addresses = await runGit(workspaceRoot, ["remote", "get-url", "--push", "--all", "origin"]);
-  // Only the two segments are named: the address itself may carry credentials.
-  const other = addresses.split(/\r?\n/).map(parseRemoteRepository).find((name) => name !== configured.toLowerCase());
+  const addresses = (await runGit(workspaceRoot, ["remote", "get-url", "--push", "--all", "origin"])).split(/\r?\n/);
+  // Only the parts are named: the address itself may carry credentials.
+  const other = addresses.map(parseRemoteRepository).find((name) => name !== configured.toLowerCase());
   if (other !== undefined) {
     throw new McpToolError(
       "remote_mismatch",
       `refusing to push: the remote "origin" of the worktree is ${other || "not readable"}, the configured repository is ${configured} (adapters.bitbucket.mcp.workspaceId and repoId)`
+    );
+  }
+  const hosts = [...bitbucketHosts, ...allowedHosts.map((host) => `${host}`.toLowerCase())];
+  const strange = addresses.map(parseRemoteHost).find((host) => !hosts.includes(host));
+  if (strange !== undefined) {
+    throw new McpToolError(
+      "remote_mismatch",
+      `refusing to push: the remote "origin" of the worktree is on ${strange || "an unreadable host"}, not on bitbucket.org; if that is right, for example an alias of ~/.ssh/config, add "${strange}" to adapters.bitbucket.mcp.allowedRemoteHosts`
     );
   }
 }

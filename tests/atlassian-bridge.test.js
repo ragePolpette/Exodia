@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { createMcpClient } from "../src/mcp/create-mcp-client.js";
-import { atlassianTools } from "../src/mcp/servers/atlassian-contract.js";
+import { atlassianTools, findPagingGaps, toolsForRun } from "../src/mcp/servers/atlassian-contract.js";
 import { createAtlassianSession } from "../src/mcp/servers/atlassian.js";
 import {
   atlassianSchemas,
@@ -54,13 +54,15 @@ const unknownShape = (message) => fails("MCP_TOOL_ERROR", message, "unknown_resp
 test("an existing pull request is found on a later page, and only in the configured repository", async (t) => {
   const others = Array.from({ length: 3 }, (_, index) => pullRequest({ id: index + 1, branch: `other-${index}` }));
   const fork = pullRequest({ id: 8, branch: "fix/WEB-1" });
-  fork.source.repository.full_name = "stranger/web";
+  fork.source.repository = { uuid: "{fork}", full_name: "stranger/web" };
+  const deletedFork = pullRequest({ id: 7, branch: "fix/WEB-1" });
+  deletedFork.source.repository = null;
   const { server, request } = await connect(t, {
     // The filter is ignored on purpose: Exodia must not rely on it.
     listBitbucketRepoPullRequests: ({ page: number }) =>
       number === 2
         ? page([pullRequest({ id: 9, branch: "fix/WEB-1" })])
-        : page([...others, fork], { next: "https://api.example.invalid/pullrequests?pagelen=50&page=2" })
+        : page([...others, fork, deletedFork], { next: "https://api.example.invalid/pullrequests?pagelen=50&page=2" })
   });
   const payload = { ...repository, sourceBranch: "fix/WEB-1", targetBranch: "main" };
 
@@ -225,9 +227,118 @@ test("only the pipelines of the current commit count, and what is not visible is
 
   refusal = envelopes.jsonError("Pipelines is not enabled", 404);
   const { statuses } = await request("listPullRequestStatuses", payload);
-  assert.deepEqual([statuses[0].state, statuses[0].description], ["UNKNOWN", "not readable: Pipelines is not enabled"]);
+  assert.deepEqual([statuses[0].state, statuses[0].description], ["UNKNOWN", "not completely readable: Pipelines is not enabled"]);
   refusal = envelopes.json({ values: [{ uuid: "{1}", state: { name: "COMPLETED" } }] });
-  await assert.rejects(request("listPullRequestStatuses", payload), unknownShape(/target\.commit\.hash/));
+  const unread = (await request("listPullRequestStatuses", payload)).statuses;
+  assert.deepEqual([unread[0].state, unread[0].incomplete], ["UNKNOWN", true]);
+  assert.match(unread[0].description, /target\.commit\.hash is missing/);
+  assert.equal(unread.length, 2);
+});
+
+test("pull requests of a renamed repository, of another target or without a source are told apart", async (t) => {
+  let entry;
+  const { request } = await connect(t, { listBitbucketRepoPullRequests: () => page(entry ? [entry] : []) });
+  const find = () => request("findOpenPullRequest", { ...repository, sourceBranch: "fix/WEB-1", targetBranch: "main" });
+  const change = (edit) => {
+    entry = pullRequest({ id: 9, branch: "fix/WEB-1" });
+    edit(entry);
+  };
+
+  // Without uuids the names decide, whatever their case.
+  change(({ source, destination }) => {
+    source.repository = { full_name: "Acme/Web" };
+    destination.repository = { full_name: "acme/web" };
+  });
+  assert.equal((await find()).pullRequest.id, 9);
+  change(({ source, destination }) => {
+    source.repository.full_name = "acme/site";
+    destination.repository.full_name = "acme/site";
+  });
+  await assert.rejects(find(), fails("MCP_TOOL_ERROR", /belong to acme\/site: change .*workspaceId and repoId/, "repository_renamed"));
+  change((value) => delete value.source.repository);
+  await assert.rejects(find(), unknownShape(/source\.repository is missing/));
+  change((value) => delete value.destination.branch);
+  await assert.rejects(find(), unknownShape(/destination\.branch\.name is missing/));
+});
+
+test("a list is read to its end whatever the server says about its pages", async (t) => {
+  const all = Array.from({ length: 5 }, (_, index) => comment({ id: index + 1, text: `text ${index + 1}`, accountId: "712020:ann" }));
+  const withoutPage = (name, keep = {}) => {
+    const { page: _page, pagelen, ...properties } = atlassianSchemas[name].properties;
+    return { ...atlassianSchemas, [name]: { type: "object", properties: { ...properties, ...(keep.pagelen ? { pagelen } : {}) } } };
+  };
+  const tool = "listBitbucketRepoPullRequestComments";
+  const read = async (answer, schemas = atlassianSchemas) => {
+    const { request } = await connect(t, { [tool]: answer }, { serverOptions: { schemas } });
+    return (await request("listPullRequestComments", { ...repository, pullRequestId: 9 })).comments.map(({ id }) => id);
+  };
+  // The server uses pages of two, although it was asked for fifty.
+  const slice = ({ page: number = 1 }) => all.slice((number - 1) * 2, number * 2);
+  const everything = [1, 2, 3, 4, 5];
+  assert.deepEqual(await read((args) => envelopes.json({ values: slice(args), pagelen: 2 })), everything);
+  assert.deepEqual(await read((args) => envelopes.json({ values: slice(args) })), everything, "nothing says how long a page is");
+  assert.deepEqual(await read((args) => envelopes.json({ values: slice(args), size: 5 })), everything);
+
+  const short = () => envelopes.json({ values: all.slice(0, 2) });
+  const unsupported = fails("MCP_TOOL_ERROR", /more results/, "paging_unsupported");
+  await assert.rejects(read(short, withoutPage(tool)), unsupported, "two entries may be a page or everything");
+  assert.deepEqual(await read(short, withoutPage(tool, { pagelen: true })), [1, 2]);
+  await assert.rejects(read(() => envelopes.json({ values: all.slice(0, 2), hasMore: true }), withoutPage(tool, { pagelen: true })), unsupported);
+  assert.deepEqual(await read(() => envelopes.json({ values: [] }), withoutPage(tool)), []);
+});
+
+test("pipelines are read past the ones of other commits, and what was read counts when the rest fails", async (t) => {
+  const other = (number, createdOn) => pipeline({ number, commit: "f".repeat(40), createdOn });
+  let pages;
+  const { server, request } = await connect(t, {
+    getBitbucketRepoPullRequest: () =>
+      envelopes.json(pullRequest({ id: 9, branch: "fix/WEB-1", commit: head, created_on: "2030-01-10T00:00:00Z" })),
+    listBitbucketRepoPipelines: ({ page: number = 1 }) =>
+      pages[number - 1] === undefined
+        ? envelopes.jsonError("Internal error", 500)
+        : page(pages[number - 1], { next: `https://api.example.invalid/pipelines?page=${number + 1}` })
+  });
+  const read = async () => {
+    server.calls.length = 0;
+    const { statuses } = await request("listPullRequestStatuses", { ...repository, pullRequestId: 9 });
+    return {
+      states: statuses.map(({ key, state }) => `${key}=${state}`).slice(0, -1),
+      reads: server.calls.filter(({ name }) => name === "listBitbucketRepoPipelines").length
+    };
+  };
+
+  pages = [
+    [other(9, "2030-01-12T03:00:00Z")],
+    [pipeline({ number: 8, commit: head, createdOn: "2030-01-12T02:00:00Z" })],
+    [other(1, "2030-01-01T00:00:00Z")]
+  ];
+  assert.deepEqual(await read(), { states: ["bitbucket-pipelines:branches:**=SUCCESSFUL"], reads: 3 }, "it stops at pipelines older than the pull request");
+
+  pages = pages.slice(0, 2);
+  assert.deepEqual((await read()).states, ["bitbucket-pipelines:branches:**=SUCCESSFUL", "bitbucket-pipelines=UNKNOWN"]);
+
+  pages = pages.slice(1);
+  assert.deepEqual((await read()).states, ["bitbucket-pipelines:branches:**=UNKNOWN", "bitbucket-pipelines=UNKNOWN"], "one pipeline shows no order");
+
+  // The order Exodia asks for is not the one it gets: a later page may hold a later result.
+  pages = [
+    [pipeline({ number: 1, commit: head, createdOn: "2030-01-11T00:00:00Z" })],
+    [other(2, "2030-01-12T00:00:00Z")]
+  ];
+  assert.deepEqual((await read()).states, ["bitbucket-pipelines:branches:**=UNKNOWN", "bitbucket-pipelines=UNKNOWN"]);
+});
+
+test("pipelines that do not answer leave time for the rest", async (t) => {
+  const { request } = await connect(
+    t,
+    {
+      getBitbucketRepoPullRequest: () => envelopes.json(pullRequest({ id: 9, branch: "fix/WEB-1", commit: head })),
+      listBitbucketRepoPipelines: () => new Promise(() => {})
+    },
+    { clientOptions: { timeoutMs: 8000 } }
+  );
+  const { statuses } = await request("listPullRequestStatuses", { ...repository, pullRequestId: 9 });
+  assert.match(statuses[0].description, /takes too long/);
 });
 
 test("Jira tickets are searched and their comments read page by page", async (t) => {
@@ -261,6 +372,97 @@ test("Jira tickets are searched and their comments read page by page", async (t)
   assert.deepEqual([added.commentId, added.createdAt], ["77", "2030-01-02T00:00:00Z"]);
   assert.deepEqual(server.calls.at(-1).args, { cloudId: "site", issueIdOrKey: "WEB-1", commentBody: "hello" });
   await assert.rejects(request("searchTicketsByJql", { jql: "x" }), fails("MCP_TOOL_ERROR", /cloudId/, "cloud_id_missing"));
+});
+
+test("the text of a Jira comment is what a person sees, whatever form the server gives it", async (t) => {
+  const bodies = [
+    "\\[Exodia\\]\\[Interaction 7\\] Which repo\\_name?",
+    "use `a\\[0\\]` and\n```\n\\d+\n```\nnot \\*this\\*",
+    JSON.stringify({ type: "doc", version: 1, content: [{ type: "paragraph", content: [{ type: "text", text: "from a string" }] }] }),
+    '{"not": "a document"}'
+  ];
+  const { request } = await connect(t, {
+    listJiraIssueComments: ({ startAt }) =>
+      envelopes.json({ comments: bodies.map((body, index) => ({ id: `${index}`, body, created: "2030-01-01T00:00:00Z" })).slice(startAt) })
+  });
+  const { comments } = await request("listTicketComments", { cloudId: "site", ticketKey: "WEB-1" });
+  assert.deepEqual(comments.map(({ text }) => text), [
+    "[Exodia][Interaction 7] Which repo_name?",
+    "use `a\\[0\\]` and\n```\n\\d+\n```\nnot *this*",
+    "from a string",
+    '{"not": "a document"}'
+  ]);
+});
+
+test("a refused or unclear answer of a tool is told apart", async (t) => {
+  let answer;
+  const { request } = await connect(t, {
+    getBitbucketRepoPullRequest: () => answer,
+    addOrEditJiraIssueComment: () => answer,
+    addBitbucketRepoPullRequestComment: () => answer,
+    createBitbucketRepoPullRequest: () => answer,
+    listBitbucketRepoPullRequests: () => page([])
+  });
+  const payload = { ...repository, pullRequestId: 9 };
+  const text = (value) => ({ isError: true, content: [{ type: "text", text: value }] });
+  const denied = (message) => fails("MCP_PERMISSION_DENIED", message);
+  const comments = () => request("addTicketComment", { cloudId: "site", ticketKey: "WEB-1", body: "hello" });
+  const reply = () => request("replyToPullRequestComment", { ...payload, commentId: 1, content: "x" });
+
+  for (answer of [envelopes.jsonError("no access", 403), text("Forbidden: scope does not match")]) {
+    await assert.rejects(request("getPullRequest", payload), denied(/getBitbucketRepoPullRequest.*group read_bitbucket.*scope read:bitbucket:agent-interface/));
+    await assert.rejects(comments(), denied(/group write_jira.*scope write:jira:agent-interface/));
+  }
+  for (answer of [envelopes.jsonError("no", 401), text("The access token has expired")]) {
+    await assert.rejects(request("getPullRequest", payload), fails("MCP_SIGN_IN_REQUIRED", /signed in|sign-in/));
+  }
+  answer = text("line 401 of the file has no such pull request");
+  await assert.rejects(request("getPullRequest", payload), fails("MCP_TOOL_ERROR", /line 401/, "tool_error"));
+
+  answer = envelopes.jsonError("Bad gateway", 502);
+  await assert.rejects(comments(), fails("MCP_TOOL_ERROR", /carried out or not/, "outcome_unknown"));
+  await assert.rejects(reply(), fails("MCP_TOOL_ERROR", /carried out or not/, "outcome_unknown"));
+  await assert.rejects(request("getPullRequest", payload), fails("MCP_TOOL_ERROR", /Bad gateway/, "http_502"));
+  answer = envelopes.jsonError("Comment is too long", 400);
+  await assert.rejects(comments(), fails("MCP_TOOL_ERROR", /too long/, "http_400"));
+});
+
+test("a run needs only the tools it can come to use, and says what it does without the others", async (t) => {
+  const names = Object.keys(atlassianTools);
+  const everything = toolsForRun({ asksInTickets: true, executes: true, opensPullRequests: true, followsPullRequests: true });
+  assert.deepEqual(everything.toSorted(), names.toSorted());
+  assert.deepEqual(toolsForRun({}), ["searchJiraIssuesUsingJql"]);
+
+  const schemas = structuredClone(atlassianSchemas);
+  delete schemas.listBitbucketRepoPipelines;
+  delete schemas.addBitbucketRepoPullRequestComment.properties.parentCommentId;
+  delete schemas.listBitbucketRepoPullRequests.properties.q;
+  schemas.listBitbucketRepoPullRequests.properties.state = { type: "string", enum: ["open", "merged"] };
+  schemas.searchJiraIssuesUsingJql.properties.responseContentFormat = { type: "string", enum: ["adf"] };
+  const { server, request } = await connect(t, { listBitbucketRepoPullRequests: () => page([pullRequest({ id: 9, branch: "fix/WEB-1" })]) }, { serverOptions: { schemas } });
+  const { checked, warnings } = await request("checkTools", { tools: names });
+  assert.equal(checked, 11);
+  const expected = [
+    /does not list listBitbucketRepoPipelines: builds are reported as unknown/,
+    /responseContentFormat does not accept "markdown" \(it accepts: adf\): it is left out/,
+    /listBitbucketRepoPullRequests does not take q, it is left out/,
+    /listBitbucketRepoPullRequests\.state does not accept "OPEN"/,
+    /addBitbucketRepoPullRequestComment does not take parentCommentId.*: review comments are worked on but not answered/
+  ];
+  for (const pattern of expected) {
+    assert.ok(warnings.some((warning) => pattern.test(warning)), `${pattern}\n${warnings.join("\n")}`);
+  }
+  assert.equal(warnings.length, expected.length, warnings.join("\n"));
+  assert.deepEqual(findPagingGaps(new Map(Object.entries(schemas).map(([name, inputSchema]) => [name, { name, inputSchema }])), names), []);
+
+  const { pullRequest: found } = await request("findOpenPullRequest", { ...repository, sourceBranch: "fix/WEB-1", targetBranch: "main" });
+  assert.equal(found.id, 9);
+  assert.deepEqual(server.calls[0].args, { ...repository, pagelen: 50 }, "what the server would refuse is not sent");
+  await assert.rejects(
+    request("replyToPullRequestComment", { ...repository, pullRequestId: 9, commentId: 1, content: "x" }),
+    fails("MCP_CONTRACT_MISMATCH", /does not take parentCommentId/)
+  );
+  assert.equal(server.calls.length, 1, "nothing is sent on a guess");
 });
 
 test("tools that merge, approve, decline, commit, delete or start pipelines cannot be called", async (t) => {
@@ -299,7 +501,7 @@ test("the tools are compared with their schema before a run and before every cal
   };
 
   const complete = await check(atlassianSchemas);
-  assert.deepEqual(await complete.check(), { checked: 11 });
+  assert.deepEqual(await complete.check(), { checked: 11, warnings: [] });
   assert.ok(complete.server.listed.pages > 1, "the list was read past its first page");
   assert.equal(complete.server.calls.length, 0);
 
@@ -320,8 +522,8 @@ test("the tools are compared with their schema before a run and before every cal
   await assert.rejects(renamed.request("getPullRequest", { ...repository, pullRequestId: 9 }), mismatch(/does not take prId/));
   assert.equal(renamed.server.calls.length, 0, "nothing is sent on a guess");
 
-  const retyped = await check(change("listBitbucketRepoPullRequests", (schema) => (schema.properties.state = { type: "array" })));
-  await assert.rejects(retyped.check(), mismatch(/listBitbucketRepoPullRequests\.state is declared as array, Exodia sends text/));
+  const retyped = await check(change("listBitbucketRepoPullRequests", (schema) => (schema.properties.repoId = { type: "array" })));
+  await assert.rejects(retyped.check(), mismatch(/listBitbucketRepoPullRequests\.repoId is declared as array, Exodia sends text/));
 });
 
 test("ids are sent in the declared type, under the name the server declares", async (t) => {

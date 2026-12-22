@@ -9,6 +9,7 @@ import { redactText } from "../security/redaction.js";
 import { TicketMapper } from "../targeting/ticket-mapper.js";
 import { renderTriageReport } from "../triage/render-triage-report.js";
 import {
+  checkBitbucketAccess,
   checkConnectedServers,
   createRunContext,
   createRunServices,
@@ -317,6 +318,9 @@ export async function runHarness({
       );
     }
     logger.debug("Tickets loaded", { count: tickets.length });
+    if (tickets.length > 0) {
+      await checkBitbucketAccess(context, services, tickets[0]);
+    }
     const triage = await triageAgent.run(tickets);
     for (const decision of triage.filter((item) => !isDeferredStatus(item.status_decision))) {
       await workflowStore?.recordCandidate(decision);

@@ -8,6 +8,7 @@ import { PullRequestRound } from "./pull-request-round.js";
 const maxHandledIds = 500;
 const maxLessonAttempts = 10;
 const maxReplyLength = 1000;
+const maxNoteLength = 300;
 const closedStates = { MERGED: "merged", DECLINED: "declined", SUPERSEDED: "declined" };
 
 function remember(known, added) {
@@ -94,6 +95,7 @@ export class PullRequestFollowUpService {
         }
         result.unreadable += 1;
         this.logger.warn("Pull request could not be followed", { ticketKey: item.ticketKey, error: error.message });
+        await this.note(item, `the pull request could not be read: ${error.message}`);
         if (isDeferredError(error)) {
           // The others would run into the same: they are all looked at again in the next cycle.
           break;
@@ -118,7 +120,7 @@ export class PullRequestFollowUpService {
 
     // One after the other: two connections at once could both try to renew the same sign-in.
     const comments = await this.bitbucketAdapter.listPullRequestComments(item.pullRequestId);
-    const statuses = await this.bitbucketAdapter.listPullRequestStatuses(item.pullRequestId);
+    const statuses = await this.readStatuses(item);
     const feedback = selectFeedback({
       comments,
       statuses,
@@ -140,6 +142,35 @@ export class PullRequestFollowUpService {
       });
     }
     return this.work({ item, record, pullRequest, feedback });
+  }
+
+  /** The state of the builds is one thing among others: without it the review goes on. */
+  async readStatuses(item) {
+    let statuses = [];
+    let problem;
+    try {
+      statuses = await this.bitbucketAdapter.listPullRequestStatuses(item.pullRequestId);
+      problem = statuses.find((status) => status.incomplete)?.description ?? "";
+    } catch (error) {
+      if (isRunStoppedError(error) || error.code === "MCP_SIGN_IN_REQUIRED") {
+        throw error;
+      }
+      problem = error.message;
+    }
+    if (await this.note(item, problem && `the state of the builds is unknown: ${problem}`)) {
+      this.logger.warn("The state of the builds is unknown", { ticketKey: item.ticketKey, reason: problem });
+    }
+    return statuses;
+  }
+
+  /** What Exodia could not find out about a pull request, shown with its work item. True when it is news. */
+  async note(item, text) {
+    const note = redactText(text, this.config.security?.redaction).slice(0, maxNoteLength);
+    if (note === (item.followUp.note ?? "")) {
+      return false;
+    }
+    await this.updateFollowUp(item.ticketKey, { note });
+    return note !== "";
   }
 
   async updateFollowUp(ticketKey, changes, itemChanges = {}) {

@@ -4,6 +4,7 @@ import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
+import { assertRemoteRepository } from "../mcp/git-worktree.js";
 import { fail, pass, warn } from "./check-result.js";
 
 const execFileAsync = promisify(execFile);
@@ -68,11 +69,29 @@ export async function checkWorkspace(config, { repositoryRoot = exodiaRepository
     const detail = `${workspaceRoot} has ${changes.split("\n").length} uncommitted change(s)`;
     return real ? fail("workspace", `${detail}; real execution refuses a dirty worktree`) : warn("workspace", detail);
   }
-  return pass("workspace", `${workspaceRoot} is a clean git worktree`);
+  const remoteProblem = await findRemoteProblem(config, workspaceRoot);
+  return remoteProblem ? report("workspace", remoteProblem) : pass("workspace", `${workspaceRoot} is a clean git worktree`);
+}
+
+/** The same check as before every push, but before anything was paid for. */
+async function findRemoteProblem({ adapters = {} }, workspaceRoot) {
+  const { workspaceId, repoId, allowedRemoteHosts } = adapters.bitbucket?.mcp ?? {};
+  if (adapters.bitbucket?.kind !== "mcp" || !workspaceId || !repoId) {
+    return "";
+  }
+  try {
+    await assertRemoteRepository(workspaceRoot, { workspaceId, repoId, allowedHosts: allowedRemoteHosts });
+    return "";
+  } catch (error) {
+    return error.message.split("\n")[0];
+  }
 }
 
 // Account ids and uuids are long and contain digits, which tells them from names and email addresses.
 const accountIdPattern = /^(?=.*\d)[\w:{}-]{24,}$/;
+
+const emailPattern = /^[^\s@]+@[^\s@]+$/;
+const slackIdPattern = /^[UW][A-Z0-9]{6,}$/;
 
 export function checkExecutionPolicies(config = {}) {
   if (!requestsRealExecution(config)) {
@@ -84,6 +103,9 @@ export function checkExecutionPolicies(config = {}) {
   const pathPrefixes = Object.values(verification.allowedPathPrefixesByRepo ?? {});
   const needsResponders = interaction.enabled || (workflow.humanApprovalPolicy ?? "skip") !== "skip";
   const namesInsteadOfIds = (followUp.allowedReviewers ?? []).filter((entry) => !accountIdPattern.test(entry));
+  const namedResponders = (interaction.allowedResponders ?? []).filter(
+    (entry) => ![accountIdPattern, emailPattern, slackIdPattern].some((pattern) => pattern.test(entry))
+  );
   const problems = [
     adapters.bitbucket?.kind !== "mcp" && 'adapters.bitbucket.kind must be "mcp"',
     execution.trustLevel !== "mcp-write" && 'execution.trustLevel must be "mcp-write"',
@@ -97,6 +119,8 @@ export function checkExecutionPolicies(config = {}) {
     isEmpty(execution.allowedRepositories) && "execution.allowedRepositories is empty, any repository is accepted",
     isEmpty(execution.allowedBaseBranches) && "execution.allowedBaseBranches is empty, any base branch is accepted",
     needsResponders && isEmpty(interaction.allowedResponders) && "interaction.allowedResponders is empty, no human answer will be accepted",
+    needsResponders && namedResponders.length > 0 &&
+      `interaction.allowedResponders contains ${namedResponders.length} value(s) that are no account id or email address: in a ticket nobody is recognized by name`,
     followUp.enabled && isEmpty(followUp.allowedReviewers) &&
       "followUp.allowedReviewers is empty, review comments will be ignored (list the Atlassian account ids of the reviewers)",
     followUp.enabled && namesInsteadOfIds.length > 0 &&

@@ -8,7 +8,10 @@ import { InteractionService } from "../interaction/interaction-service.js";
 import { InteractionStore } from "../interaction/interaction-store.js";
 import { createLogger } from "../logging/logger.js";
 import { resolveRunLogPaths, RunLogStore } from "../logging/run-log-store.js";
+import { isDeferredError } from "../agent-runtime/runtime-usage-ledger.js";
+import { McpUnavailableError } from "../mcp/unavailable.js";
 import { checkToolsAction } from "../mcp/create-mcp-client.js";
+import { listNeededTools } from "./needed-tools.js";
 import { FileMemoryStore } from "../memory/file-memory-store.js";
 import { ChildRegistry } from "../process/child-registry.js";
 import { TicketWorkflowStore } from "./ticket-workflow-store.js";
@@ -120,20 +123,44 @@ export function createRunServices(context) {
 }
 
 /**
- * Fails before any ticket is touched when nobody is signed in to Atlassian or its tools are not the
- * ones Exodia knows. Tickets and pull requests stay as they are and are taken up by the next run.
+ * Fails before any ticket is touched when nobody is signed in to Atlassian or a tool this run cannot
+ * do without is not the one Exodia knows. Tickets and pull requests stay as they are and are taken
+ * up by the next run. What the run can do without is only reported.
  */
-export async function checkConnectedServers({ config }, { mcpClient }) {
+export async function checkConnectedServers(context, { mcpClient }, { followsPullRequests = false } = {}) {
+  const { config, logger } = context;
   if (config.mcpBridge?.mode !== "external") {
     return;
   }
-  const adaptersByServer = new Map();
-  for (const adapter of ["jira", "bitbucket"].filter((name) => config.adapters[name].kind === "mcp")) {
+  const toolsByServer = new Map();
+  for (const [adapter, tools] of Object.entries(listNeededTools({ ...context, followsPullRequests }))) {
     const { server } = config.adapters[adapter].mcp;
-    adaptersByServer.set(server, [...(adaptersByServer.get(server) ?? []), adapter]);
+    toolsByServer.set(server, [...(toolsByServer.get(server) ?? []), ...tools]);
   }
-  for (const [server, adapters] of adaptersByServer) {
-    await mcpClient.request({ server, action: checkToolsAction, payload: { adapters } });
+  for (const [server, tools] of toolsByServer) {
+    const { warnings = [] } = await mcpClient.request({ server, action: checkToolsAction, payload: { tools } });
+    for (const warning of warnings) {
+      logger.warn("The Atlassian MCP server lacks something Exodia can do without", { server, warning });
+    }
+  }
+}
+
+/**
+ * Reads a pull request before the first paid call: the check above sees which tools there are, only
+ * a call shows whether the account may use them.
+ */
+export async function checkBitbucketAccess({ config, mode, executionEnabled }, { adapters }, ticket) {
+  const { bitbucket } = adapters;
+  if (config.mcpBridge?.mode === "external" && bitbucket.kind === "mcp" && executionEnabled && mode === "triage-and-execution") {
+    try {
+      await bitbucket.findOpenPullRequest(ticket, bitbucket.planBranch(ticket));
+    } catch (error) {
+      if (isDeferredError(error)) {
+        throw error;
+      }
+      // A wrong repoId, for example: nothing the ticket could be blamed for.
+      throw new McpUnavailableError("MCP_SERVER_UNAVAILABLE", `no ticket was started, because the pull requests cannot be read: ${error.message}`);
+    }
   }
 }
 

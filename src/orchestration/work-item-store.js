@@ -33,6 +33,8 @@ export function createWorkItem(ticketKey) {
     memoryItems: 0,
     // Intake retries: `count` failed attempts, not before `retryAt`.
     attempts: { count: 0, retryAt: "" },
+    // Branch pushed, pull request still to be opened: see followup/pending-pull-requests.js.
+    pendingPullRequest: null,
     // Follow-up of the pull request, null until there is one.
     followUp: null,
     updatedAt: ""
@@ -48,6 +50,7 @@ export function createFollowUpState() {
     replyIds: [],
     handledFailures: [],
     announced: "",
+    note: "", // what could not be read, e.g. the state of the builds
     lessonAttempts: 0,
     lessonPending: false
   };
@@ -94,11 +97,13 @@ export class WorkItemStore {
   }
 }
 
-export function summarizeQueue(items) {
+function isOpen(item) {
   // A dry run sees a pull request closed without recording it: it is no longer open all the same.
-  const open = items.filter(
-    (item) => ["open", "needs_human"].includes(item.followUp?.state) && !item.followUp.announced
-  );
+  return ["open", "needs_human"].includes(item.followUp?.state) && !item.followUp.announced;
+}
+
+export function summarizeQueue(items) {
+  const open = items.filter(isOpen);
   const needsHuman = open.filter((item) => item.followUp.state === "needs_human").length;
   const actionable = open.filter((item) => item.followUp.state === "open" && item.followUp.actionable).length;
   return {
@@ -120,7 +125,7 @@ export function toPublicItems(items, redaction) {
       repoTarget: item.repoTarget,
       phase: item.phase,
       status: item.status,
-      reason: clip(redactText(item.reason, redaction), 300),
+      reason: clip(redactText([item.reason, isOpen(item) && item.followUp.note].filter(Boolean).join("; "), redaction), 300),
       branchName: item.branchName || null,
       pullRequestUrl: toPublicUrl(item.pullRequestUrl),
       rounds: item.followUp?.rounds ?? 0,

@@ -25,6 +25,7 @@ export function writesSum(body, extras = {}) {
   };
 }
 
+const webRepository = { uuid: "{web}", full_name: "acme/web" };
 const describeUser = (name, accountId) => ({ display_name: name, account_id: accountId });
 
 /** The Bitbucket tools of the Atlassian server, on top of a state that is easy to write in a test. */
@@ -35,12 +36,26 @@ function createBitbucketTools(state, origin) {
     title: entry.title,
     description: entry.description,
     state: entry.state,
-    source: { branch: { name: entry.source_branch }, commit: { hash: await findHead(entry.source_branch) } },
-    destination: { branch: { name: entry.destination_branch } },
+    source: { branch: { name: entry.source_branch }, commit: { hash: await findHead(entry.source_branch) }, repository: webRepository },
+    destination: { branch: { name: entry.destination_branch }, repository: webRepository },
     links: { html: { href: entry.link } }
   });
+  // `state.refused` names tools that answer with an HTTP status, from the call after `after` on.
+  const refusable = (tools) =>
+    Object.fromEntries(
+      Object.entries(tools).map(([name, run]) => [
+        name,
+        async (args) => {
+          const rule = state.refused[name];
+          if (rule && (rule.calls = (rule.calls ?? 0) + 1) > (rule.after ?? 0)) {
+            return envelopes.jsonError("refused by the test", rule.status);
+          }
+          return run(args);
+        }
+      ])
+    );
   const find = ({ prId }) => state.pullRequests.find((entry) => entry.id === prId);
-  return {
+  return refusable({
     listBitbucketRepoPullRequests: async ({ state: wanted }) =>
       page(await Promise.all(state.pullRequests.filter((entry) => entry.state === wanted).map(describe))),
     createBitbucketRepoPullRequest: async (args) => {
@@ -90,7 +105,7 @@ function createBitbucketTools(state, origin) {
       state.comments.push(reply);
       return envelopes.json({ id: reply.id, content: { raw: content } });
     }
-  };
+  });
 }
 
 function createMemoryTools(state) {
@@ -143,6 +158,7 @@ export async function createUnattendedProject(t, { scenario = {}, tickets, overr
     pullRequests: [],
     comments: [],
     pipelines: [],
+    refused: {},
     buildLog: "AssertionError: 5 !== 6",
     repliesDisabled: false,
     memoryDown: false,
@@ -178,7 +194,7 @@ export async function createUnattendedProject(t, { scenario = {}, tickets, overr
       llmMemory: { kind: "mcp", mcp: { server: "llm-memory", projectId: "exodia" } },
       bitbucket: {
         kind: "mcp",
-        mcp: { server: "atlassian", workspaceId: "acme", repoId: "web", workspaceRoot: worktree }
+        mcp: { server: "atlassian", workspaceId: "acme", repoId: "web", workspaceRoot: worktree, allowedRemoteHosts: ["local"] }
       }
     },
     agentRuntime: {

@@ -653,48 +653,7 @@ export class ExecutionAgent {
         continue;
       }
 
-      const changedFiles = result.committedPaths ?? result.changedFiles ?? [];
-      const ticketRecord = {
-        ticket_key: result.ticketKey,
-        project_key: result.projectKey,
-        product_target: result.productTarget,
-        repo_target: result.repoTarget,
-        status_decision: item.decision.status_decision,
-        confidence: item.decision.confidence,
-        short_reason: result.reason,
-        implementation_hint: item.decision.implementation_hint ?? "",
-        branch_name: result.branchName,
-        pr_url: result.pullRequestUrl,
-        last_outcome: result.status,
-        recheck_conditions: item.decision.recheck_conditions ?? [],
-        pr_id: result.pullRequestId,
-        ...(result.pullRequestUrl && changedFiles.length > 0 ? { changed_files: changedFiles } : {})
-      };
-      await this.ticketMemoryAdapter.upsertRecords([ticketRecord]);
-
-      try {
-        // Mock execution opens imaginary pull requests: they must not become shared memories.
-        const insight =
-          executionMode === "dry-run-mock"
-            ? null
-            : buildExecutionInsight(item.ticket, item.decision, result, this.securityConfig?.redaction);
-        if (insight) {
-          const note = await this.semanticMemoryAdapter?.captureExecutionInsight?.(insight);
-          if (note?.id) {
-            await this.ticketMemoryAdapter.upsertRecords([
-              {
-                ...ticketRecord,
-                memory_episode_ids: appendEpisode(item.decision.memory_episode_ids, note.id)
-              }
-            ]);
-          }
-        }
-      } catch (error) {
-        this.logger?.debug("Semantic memory execution capture skipped", {
-          ticketKey: item.ticket?.key ?? result.ticketKey,
-          error: error.toolCode ?? error.message
-        });
-      }
+      await this.recordResult(item, result, executionMode);
 
       if (result.status === "blocked" || result.status === "not_feasible" || result.status === "failed") {
         this.logger?.warn?.("Execution item did not complete; continuing with the next ticket", {
@@ -706,6 +665,122 @@ export class ExecutionAgent {
     }
 
     return results;
+  }
+
+  /** What later runs and other tickets learn from this one. */
+  async recordResult(item, result, executionMode) {
+    const changedFiles = result.committedPaths ?? result.changedFiles ?? [];
+    const ticketRecord = {
+      ticket_key: result.ticketKey,
+      project_key: result.projectKey,
+      product_target: result.productTarget,
+      repo_target: result.repoTarget,
+      status_decision: item.decision.status_decision,
+      confidence: item.decision.confidence,
+      short_reason: result.reason,
+      implementation_hint: item.decision.implementation_hint ?? "",
+      branch_name: result.branchName,
+      pr_url: result.pullRequestUrl,
+      last_outcome: result.status,
+      recheck_conditions: item.decision.recheck_conditions ?? [],
+      pr_id: result.pullRequestId,
+      ...(result.pullRequestUrl && changedFiles.length > 0 ? { changed_files: changedFiles } : {})
+    };
+    await this.ticketMemoryAdapter.upsertRecords([ticketRecord]);
+
+    try {
+      // Mock execution opens imaginary pull requests: they must not become shared memories.
+      const insight =
+        executionMode === "dry-run-mock"
+          ? null
+          : buildExecutionInsight(item.ticket, item.decision, result, this.securityConfig?.redaction);
+      if (insight) {
+        const note = await this.semanticMemoryAdapter?.captureExecutionInsight?.(insight);
+        if (note?.id) {
+          await this.ticketMemoryAdapter.upsertRecords([
+            {
+              ...ticketRecord,
+              memory_episode_ids: appendEpisode(item.decision.memory_episode_ids, note.id)
+            }
+          ]);
+        }
+      }
+    } catch (error) {
+      this.logger?.debug("Semantic memory execution capture skipped", {
+        ticketKey: item.ticket?.key ?? result.ticketKey,
+        error: error.toolCode ?? error.message
+      });
+    }
+  }
+
+  /** The branch is pushed: what is needed to open its pull request later, without doing the work again. */
+  buildUnopenedResult({ scopedTicket, decision, payload, commitResult, extras, error }) {
+    const deferred = isDeferredError(error);
+    const reason = `the branch ${payload.branchName} is pushed, but its pull request could not be opened: ${redactText(error.message, this.securityConfig?.redaction)}`;
+    return this.service.buildPlannedResult(scopedTicket, deferred ? deferredStatusOf(error) : "failed", reason, {
+      ...extras,
+      branchName: payload.branchName,
+      commitMessage: payload.commitMessage,
+      reasonCode: error.code ?? "",
+      pendingPullRequest: {
+        ticket: { ...scopedTicket, description: "", humanClarifications: [] },
+        decision,
+        branchName: payload.branchName,
+        commitMessage: payload.commitMessage,
+        title: payload.pullRequestTitle,
+        description: payload.pullRequestDescription,
+        commitSha: commitResult.commitSha ?? "",
+        extras
+      }
+    });
+  }
+
+  async openPullRequest(scopedTicket, payload, commitResult, executionMode) {
+    const pullRequest = await this.bitbucketAdapter.openPullRequest(
+      {
+        ...scopedTicket,
+        summary: payload.pullRequestTitle.replace(/^\[[^\]]+\]\s*/, "") || scopedTicket.summary
+      },
+      payload.branchName,
+      commitResult,
+      {
+        description: payload.pullRequestDescription
+      }
+    );
+    if (executionMode === "real" && !pullRequest?.link) {
+      throw new Error("pull request creation did not return a URL");
+    }
+    return pullRequest;
+  }
+
+  async finishWithPullRequest({ scopedTicket, payload, commitResult, pullRequest, extras }) {
+    const ticketCommentExtras = await this.postPullRequestTicketComment(scopedTicket, pullRequest, {
+      branchName: payload.branchName,
+      commitResult
+    });
+
+    return this.service.buildExecutionResult(
+      scopedTicket,
+      payload.branchName,
+      payload.commitMessage,
+      {
+        ...pullRequest,
+        title: payload.pullRequestTitle || pullRequest.title
+      },
+      { ...extras, ...ticketCommentExtras }
+    );
+  }
+
+  /** `pending` comes from buildUnopenedResult(), in an earlier cycle. Throws when it still cannot be opened. */
+  async openPendingPullRequest({ ticket, decision, branchName, commitMessage, title, description, commitSha, extras }) {
+    const payload = { branchName, commitMessage, pullRequestTitle: title, pullRequestDescription: description };
+    const commitResult = { commitSha };
+    const pullRequest =
+      (await this.bitbucketAdapter.findOpenPullRequest(ticket, branchName)) ??
+      (await this.openPullRequest(ticket, payload, commitResult, "real"));
+    const result = await this.finishWithPullRequest({ scopedTicket: ticket, payload, commitResult, pullRequest, extras });
+    await this.recordResult({ ticket, decision }, result, "real");
+    return result;
   }
 
   async executeItemSafely(item, prompts, executionMode, analysisByTicket) {
@@ -740,9 +815,10 @@ export class ExecutionAgent {
   async deferItem(scopedTicket, state, executionMode, error) {
     const status = deferredStatusOf(error);
     const reason = `deferred to the next run: ${error.message}`;
+    const extras = { reasonCode: error.code };
     return state.branchName
-      ? this.finishWithoutPullRequest(scopedTicket, state, executionMode, status, reason)
-      : this.service.buildPlannedResult(scopedTicket, status, reason);
+      ? this.finishWithoutPullRequest(scopedTicket, state, executionMode, status, reason, extras)
+      : this.service.buildPlannedResult(scopedTicket, status, reason, extras);
   }
 
   /** Checked before new work and before the commit; from the commit on, the work is brought to its end. */
@@ -1014,46 +1090,20 @@ export class ExecutionAgent {
 
     await this.bitbucketAdapter.pushBranch?.(scopedTicket, payload.branchName);
 
-    const pullRequest = await this.bitbucketAdapter.openPullRequest(
-      {
-        ...scopedTicket,
-        summary: payload.pullRequestTitle.replace(/^\[[^\]]+\]\s*/, "") || scopedTicket.summary
-      },
-      payload.branchName,
-      commitResult,
-      {
-        description: payload.pullRequestDescription
+    const extras = {
+      ...implementationExtras,
+      ...diffExtras,
+      ...(commitResult?.committedPaths ? { committedPaths: commitResult.committedPaths } : {})
+    };
+    let pullRequest;
+    try {
+      pullRequest = await this.openPullRequest(scopedTicket, payload, commitResult, executionMode);
+    } catch (error) {
+      if (executionMode !== "real") {
+        throw error;
       }
-    );
-
-    if (executionMode === "real" && !pullRequest?.link) {
-      return this.service.buildPlannedResult(
-        scopedTicket,
-        "failed",
-        "pull request creation did not return a URL",
-        implementationExtras
-      );
+      return this.buildUnopenedResult({ scopedTicket, decision, payload, commitResult, extras, error });
     }
-
-    const ticketCommentExtras = await this.postPullRequestTicketComment(scopedTicket, pullRequest, {
-      branchName: payload.branchName,
-      commitResult
-    });
-
-    return this.service.buildExecutionResult(
-      scopedTicket,
-      payload.branchName,
-      payload.commitMessage,
-      {
-        ...pullRequest,
-        title: payload.pullRequestTitle || pullRequest.title
-      },
-      {
-        ...implementationExtras,
-        ...diffExtras,
-        ...(commitResult?.committedPaths ? { committedPaths: commitResult.committedPaths } : {}),
-        ...ticketCommentExtras
-      }
-    );
+    return this.finishWithPullRequest({ scopedTicket, payload, commitResult, pullRequest, extras });
   }
 }

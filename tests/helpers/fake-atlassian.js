@@ -38,7 +38,7 @@ export const forbiddenTools = [
   "mergeBitbucketRepoPullRequest",
   "approveBitbucketRepoPullRequest",
   "declineBitbucketRepoPullRequest",
-  "requestChangesBitbucketRepoPullRequest",
+  "requestChangesOnBitbucketRepoPullRequest",
   "createBitbucketRepoCommit",
   "runBitbucketRepoPipeline",
   "deleteJiraIssueComment"
@@ -54,8 +54,8 @@ export function pullRequest({ id, branch, target = "main", commit = "a".repeat(4
     state,
     title: `Pull request ${id}`,
     description: "",
-    source: { branch: { name: branch }, commit: { hash: commit }, repository: { full_name: "acme/web" } },
-    destination: { branch: { name: target } },
+    source: { branch: { name: branch }, commit: { hash: commit }, repository: { uuid: "{web}", full_name: "acme/web" } },
+    destination: { branch: { name: target }, repository: { uuid: "{web}", full_name: "acme/web" } },
     links: { html: { href: `https://bitbucket.example.invalid/acme/web/pull-requests/${id}` } },
     ...extras
   };

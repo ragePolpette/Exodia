@@ -42,6 +42,11 @@ function normalizePullRequestResponse(response, { fallbackTitle = "", descriptio
   };
 }
 
+/** The pull request may have been opened although no usable answer came back. */
+function hasUnclearOutcome(error) {
+  return error.code === "MCP_BRIDGE_TIMEOUT" || ["outcome_unknown", "unknown_response_shape"].includes(error.toolCode);
+}
+
 export class McpBitbucketAdapter {
   constructor({
     baseBranch = "",
@@ -51,6 +56,7 @@ export class McpBitbucketAdapter {
     workspaceId = "",
     repoId = "",
     workspaceRoot = "",
+    allowedRemoteHosts = [],
     ...options
   } = {}) {
     this.baseBranch = baseBranch;
@@ -62,6 +68,7 @@ export class McpBitbucketAdapter {
     // The name execution.allowedRepositories is compared with.
     this.repository = repoId;
     this.workspaceRoot = workspaceRoot;
+    this.allowedRemoteHosts = allowedRemoteHosts;
     this.options = options;
     this.kind = "mcp";
   }
@@ -139,7 +146,8 @@ export class McpBitbucketAdapter {
     });
   }
 
-  async pushBranch(ticket, branchName) {
+  /** `hasPullRequest`: a further commit for an open pull request, so none has to be created after the push. */
+  async pushBranch(ticket, branchName, { hasPullRequest = false } = {}) {
     return this.client.request({
       server: this.server,
       action: this.resolveOperation("pushBranch", "pushBranch"),
@@ -147,6 +155,8 @@ export class McpBitbucketAdapter {
         workspaceId: this.workspaceId,
         repoId: this.repoId,
         workspaceRoot: this.workspaceRoot,
+        allowedRemoteHosts: this.allowedRemoteHosts,
+        hasPullRequest,
         branchName,
         ticket
       }
@@ -157,7 +167,7 @@ export class McpBitbucketAdapter {
     const description =
       options.description ??
       `Automated harness pull request for ${ticket.key}`;
-    const response = await this.client.request({
+    const request = {
       server: this.server,
       action: this.resolveOperation("openPullRequest", "openPullRequest"),
       payload: {
@@ -170,7 +180,17 @@ export class McpBitbucketAdapter {
         commitSha: commitResult.commitSha,
         ticket
       }
-    });
+    };
+    let response;
+    try {
+      response = await this.client.request(request);
+    } catch (error) {
+      const existing = hasUnclearOutcome(error) ? await this.findOpenPullRequest(ticket, branchName).catch(() => null) : null;
+      if (!existing) {
+        throw error;
+      }
+      return existing;
+    }
     return normalizePullRequestResponse(response, {
       fallbackTitle: `[${ticket.key}] ${ticket.summary}`,
       description

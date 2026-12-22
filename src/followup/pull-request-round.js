@@ -1,5 +1,5 @@
 import { isRuntimeUnavailableCode } from "../agent-runtime/runtime-diagnostics.js";
-import { isDeferredError } from "../agent-runtime/runtime-usage-ledger.js";
+import { isDeferredError, isRunStoppedError } from "../agent-runtime/runtime-usage-ledger.js";
 import { buildWorktreeKey } from "../memory/worktree-claim.js";
 import { redactText } from "../security/redaction.js";
 import { buildReviewFeedback } from "./pull-request-feedback.js";
@@ -115,7 +115,7 @@ export class PullRequestRound {
         .slice(0, maxFailedSteps)
         .map((step) => ({ step: step.step, log: redactText(step.log, this.config.security?.redaction) }));
     } catch (error) {
-      if (isDeferredError(error)) {
+      if (isRunStoppedError(error) || error.code === "MCP_SIGN_IN_REQUIRED") {
         throw error;
       }
       this.logger.warn("Build output is not available, continuing with the build status", { error: error.message });
@@ -175,7 +175,7 @@ export class PullRequestRound {
       return outcome("needs_human", `no change was needed: ${implementation.summary || "no reason given"}`);
     }
 
-    await this.bitbucketAdapter.pushBranch(ticket, branchName);
+    await this.bitbucketAdapter.pushBranch(ticket, branchName, { hasPullRequest: true });
     return outcome("updated", implementation.summary, {
       commitSha: commit.commitSha ?? "",
       changedFiles: commit.committedPaths ?? []

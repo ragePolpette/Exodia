@@ -2,6 +2,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ListToolsResultSchema } from "@modelcontextprotocol/sdk/types.js";
+import { closeProcessTree } from "../process/process-tree.js";
 
 const defaultStartupTimeoutMs = 20000;
 const defaultToolTimeoutMs = 60000;
@@ -116,6 +117,23 @@ function resolveAuthorizationHeaders(serverDefinition, url, processEnv) {
   return { Authorization: `Basic ${Buffer.from(`${user}:${token}`, "utf8").toString("base64")}` };
 }
 
+/** Whoever closes the transport, the SDK after a failed start included, leaves no process behind. */
+function endWithItsProcesses(transport) {
+  const start = transport.start.bind(transport);
+  const close = transport.close.bind(transport);
+  let closing = null;
+  transport.start = async () => {
+    const started = start();
+    const { pid } = transport;
+    transport.close = () => {
+      closing ??= pid ? closeProcessTree(pid, close) : close();
+      return closing;
+    };
+    await started;
+  };
+  return transport;
+}
+
 export function createTransport(serverDefinition, { processEnv = process.env } = {}) {
   if (serverDefinition.url) {
     const url = new URL(serverDefinition.url);
@@ -132,13 +150,15 @@ export function createTransport(serverDefinition, { processEnv = process.env } =
     throw new Error("MCP server registry entry requires either url or command");
   }
 
-  return new StdioClientTransport({
-    command: serverDefinition.command,
-    args: serverDefinition.args ?? [],
-    cwd: serverDefinition.cwd,
-    env: serverDefinition.env,
-    stderr: "pipe"
-  });
+  return endWithItsProcesses(
+    new StdioClientTransport({
+      command: serverDefinition.command,
+      args: serverDefinition.args ?? [],
+      cwd: serverDefinition.cwd,
+      env: serverDefinition.env,
+      stderr: "pipe"
+    })
+  );
 }
 
 function secondsToMs(value, fallback) {

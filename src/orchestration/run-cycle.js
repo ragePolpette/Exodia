@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { runBudgetExhaustedCode } from "../agent-runtime/runtime-usage-ledger.js";
 import { PullRequestFollowUpService } from "../followup/follow-up-service.js";
+import { PendingPullRequests } from "../followup/pending-pull-requests.js";
 import { runLockHeldCode, withRunLock } from "../scheduling/run-lock.js";
 import { redactText } from "../security/redaction.js";
 import { createCycleId, CycleStore } from "./cycle-store.js";
@@ -22,9 +23,12 @@ function roundUsd(value) {
 }
 
 /** Why new tickets have to wait, or an empty string when the review queue leaves room for them. */
-function findIntakeBlocker({ followUps, queue, ledger, unattended, abortSignal }) {
+function findIntakeBlocker({ pending, followUps, queue, ledger, unattended, abortSignal }) {
   if (abortSignal?.aborted) {
     return "stopping";
+  }
+  if (pending.unavailable) {
+    return "pull_requests_not_opened";
   }
   if (followUps.unreadable > 0) {
     return "pull_requests_unreadable";
@@ -32,7 +36,7 @@ function findIntakeBlocker({ followUps, queue, ledger, unattended, abortSignal }
   if (queue.actionable > 0) {
     return "review_queue_not_clear";
   }
-  if (queue.openPullRequests >= unattended.maxOpenPullRequests) {
+  if (queue.openPullRequests + pending.waiting >= unattended.maxOpenPullRequests) {
     return "max_open_pull_requests";
   }
   return ledger.isExhausted() ? "budget_exhausted" : "";
@@ -93,7 +97,21 @@ async function runLockedCycle({ context, cycles, workItems, emit }) {
   try {
     services = createRunServices(context);
     await recoverInterruptedRun(context, services);
-    await checkConnectedServers(context, services);
+    await checkConnectedServers(context, services, { followsPullRequests: config.followUp.enabled });
+
+    const isPending = (await workItems.list()).some((item) => item.pendingPullRequest);
+    const pending =
+      isPending && (await services.executionAgent.resolvePolicy()).mode === "real"
+        ? await new PendingPullRequests({
+            services,
+            workItems,
+            logger,
+            emit: track,
+            maxAttempts: config.unattended.maxAttemptsPerTicket,
+            abortSignal
+          }).run()
+        : { opened: [], waiting: 0, unavailable: false };
+    pending.opened.forEach((ticketKey) => worked.add(ticketKey));
 
     const followUps = await new PullRequestFollowUpService({
       config,
@@ -108,6 +126,7 @@ async function runLockedCycle({ context, cycles, workItems, emit }) {
     followUps.worked.forEach((ticketKey) => worked.add(ticketKey));
 
     reasonCode = findIntakeBlocker({
+      pending,
       followUps,
       queue: summarizeQueue(await workItems.list()),
       ledger: services.agentRuntime.usageLedger,

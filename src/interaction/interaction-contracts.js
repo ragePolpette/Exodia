@@ -154,7 +154,9 @@ export function isAuthorizedResponder(response = {}, allowedResponders = []) {
     return false;
   }
 
-  return [response.authorId, response.authorEmail, response.author]
+  // In a ticket the name is whatever its owner typed into the profile, so it proves nothing.
+  const names = response.source === "ticket" ? [] : [response.author];
+  return [response.authorId, response.authorEmail, ...names]
     .map((value) => `${value ?? ""}`.trim().toLowerCase())
     .filter(Boolean)
     .some((identity) => allowed.includes(identity));
@@ -164,8 +166,20 @@ export function hasValidResponseTimestamp(response = {}) {
   return !Number.isNaN(Date.parse(`${response.respondedAt ?? ""}`));
 }
 
-const explicitCommandPattern = /^\s*\/exodia\s+(approve|reject|answer)\b/i;
-const bareCommandPattern = /^\s*(approve|reject)\b/i;
+// People write the command in bold or as code, and after the name of the account that asked.
+const emphasis = "[*_~`]*";
+const mention = "(?:\\[~[^\\]\\n]+\\]|\\[@[^\\]\\n]+\\]\\([^)\\n]*\\)|@[\\w.:-]+)";
+const explicitCommandPattern = new RegExp(
+  `^\\s*${emphasis}(?:${mention}[,:]?\\s+)?${emphasis}/exodia\\s+(approve|reject|answer)(?![a-z0-9])`,
+  "i"
+);
+const bareCommandPattern = new RegExp(`^\\s*${emphasis}(approve|reject)(?![a-z0-9])`, "i");
+
+/** What follows the command, without the marks that end its emphasis. */
+function readCommandBody(value, [matched]) {
+  const rest = value.slice(matched.length);
+  return (/[*_~`]/.test(matched) ? rest.replace(/^[*_~`]+/, "") : rest).trim();
+}
 
 export function parseInteractionCommand(text) {
   const value = `${text ?? ""}`;
@@ -173,7 +187,7 @@ export function parseInteractionCommand(text) {
   if (explicit) {
     return {
       command: explicit[1].toLowerCase(),
-      body: value.slice(explicit[0].length).trim()
+      body: readCommandBody(value, explicit)
     };
   }
 
@@ -181,7 +195,7 @@ export function parseInteractionCommand(text) {
   if (bare) {
     return {
       command: bare[1].toLowerCase(),
-      body: value.slice(bare[0].length).trim()
+      body: readCommandBody(value, bare)
     };
   }
 

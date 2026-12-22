@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { runCycle } from "./orchestration/run-cycle.js";
 import { runHarness } from "./orchestration/run-harness.js";
 import { renderDoctorReport, runDoctor } from "./doctor/doctor-service.js";
-import { loadConfig } from "./config/load-config.js";
+import { loadConfig as readConfig } from "./config/load-config.js";
 import { InteractionStore } from "./interaction/interaction-store.js";
 import { collectMonitoringSnapshot } from "./monitoring/monitoring-service.js";
 import { renderMonitoringSnapshot } from "./monitoring/render-monitor-report.js";
@@ -11,9 +11,17 @@ import { renderPublishReadinessReport, runPublishReadinessReview } from "./revie
 import { resolveWorkspaceRootForChecks } from "./review/resolve-check-workspace.js";
 import { resolveScheduleProfile, withRunLock } from "./scheduling/scheduling-service.js";
 import { hideBridgeCredentials, takeBridgeCredentials } from "./security/bridge-credentials.js";
+import { takeRegistryCredentials } from "./security/registry-credentials.js";
 import { renderScanReport, scanWorkspace } from "./security/public-hygiene.js";
 import { releaseHeldLocksSync } from "./scheduling/run-lock.js";
 import { serve } from "./serve/serve.js";
+
+/** Every command starts here, so nothing is started before the credentials are out of the environment. */
+async function loadConfig(configPath) {
+  const config = await readConfig(configPath);
+  await takeRegistryCredentials(config);
+  return config;
+}
 
 function parseArgs(argv) {
   const [first, ...remaining] = argv;
@@ -391,12 +399,12 @@ async function main() {
     console.log(renderSummary({ ...summary, report: effectiveReport }));
   };
 
+  const config = await loadConfig(options.configPath);
   if (options.ignoreLock) {
     await runUntilStopped(runDirect);
     return;
   }
 
-  const config = await loadConfig(options.configPath);
   await withRunLock(config.scheduling.lockFile, () => runUntilStopped(runDirect));
 }
 

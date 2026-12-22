@@ -95,6 +95,33 @@ test("dry-run mock execution stays on the safe mock path", async () => {
   assert.equal(summary.execution[0].status, "pr_opened");
 });
 
+test("what is published carries the names that verification approved, within their limits", async () => {
+  const { summary } = await runExecutionScenario({
+    mockTickets: [
+      {
+        key: "GEN-327",
+        projectKey: "GEN",
+        summary: "Long plan",
+        repoTarget: "core-app",
+        contextMapping: {
+          inScope: true,
+          repoTarget: "core-app",
+          feasibility: "feasible",
+          confidence: 0.93,
+          implementationHint: "Compute every amount in whole cents and convert it back at the end ".repeat(5)
+        }
+      }
+    ]
+  });
+
+  const [published] = summary.execution;
+  assert.equal(published.status, "pr_opened");
+  assert.match(published.commitMessage, /^\w+\(GEN-327\): Compute every amount/);
+  assert.match(published.pullRequestTitle, /^\[GEN-327\] Compute every amount/);
+  assert.ok(published.commitMessage.length <= 120, `${published.commitMessage.length} characters`);
+  assert.ok(published.pullRequestTitle.length <= 120, `${published.pullRequestTitle.length} characters`);
+});
+
 test("execution skips feasible_low_confidence tickets", async () => {
   const { summary, memory } = await runExecutionScenario({
     mockTickets: [

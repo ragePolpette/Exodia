@@ -26,6 +26,7 @@ export const secretPatterns = Object.freeze([
 ]);
 
 const bearerPattern = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
+const phonePattern = /\b(?:\+?\d[\s-]?){8,}\d\b/g;
 const emailPattern = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 
 export function resolveRedactionConfig(config = {}) {
@@ -33,6 +34,11 @@ export function resolveRedactionConfig(config = {}) {
     ...defaultRedactionConfig,
     ...config
   };
+}
+
+/** The digits of a computed number such as 0.30000000000000004: longer than any phone number. */
+function isDecimalPart(match, before) {
+  return /^\d{14,}$/.test(match) && /(?:^|[^\w.])\d+\.$/.test(before);
 }
 
 export function redactText(value, config = {}) {
@@ -64,7 +70,9 @@ export function redactText(value, config = {}) {
   }
 
   if (resolved.redactPhones) {
-    redacted = redacted.replace(/\b(?:\+?\d[\s-]?){8,}\d\b/g, resolved.phoneToken);
+    redacted = redacted.replace(phonePattern, (match, offset, text) =>
+      isDecimalPart(match, text.slice(0, offset)) ? match : resolved.phoneToken
+    );
   }
 
   if (resolved.redactTaxIds) {

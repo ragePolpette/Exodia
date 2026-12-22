@@ -79,8 +79,17 @@ export class ExodiaService {
       ...this.overrides
     }).catch((error) => this.logger.error("Recovery failed, the next cycle tries again", { error: error.message }));
     this.emit("started", { status: this.settings.dryRun ? "dry_run" : "real" });
-    await this.scheduler.start((await this.cycles.read()).runs[0]?.startedAt);
+    await this.scheduler.start(await this.readLastStart());
     return this.server.address();
+  }
+
+  /**
+   * The interval counts from the last cycle, except after an orderly stop in the middle of one: its
+   * work is taken up at once. Not after a crash, which would repeat itself without a pause.
+   */
+  async readLastStart() {
+    const [last] = (await this.cycles.read()).runs;
+    return last?.status === "interrupted" && !last.error ? undefined : last?.startedAt;
   }
 
   health() {

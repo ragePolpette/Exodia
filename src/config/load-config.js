@@ -248,7 +248,7 @@ const defaultConfig = {
     sensitiveScan: {
       enabled: false,
       workspaceRoot: "",
-      includePaths: ["src", "tests", "config", "README.md", "package.json"],
+      includePaths: ["src", "tests", "config", "demo", "README.md", "package.json"],
       forbiddenLiteralPatterns: [],
       forbiddenRegexPatterns: [],
       exampleFiles: []

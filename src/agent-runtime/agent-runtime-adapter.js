@@ -21,6 +21,8 @@ export class AgentRuntimeAdapter {
     this.provider = this.config.provider;
     this.model = this.resolveModel();
     this.capabilities = this.config.capabilities;
+    /** Told about every call before it starts: ({ phase, input }) => Promise. */
+    this.onCallStart = null;
   }
 
   resolveModel() {
@@ -84,6 +86,7 @@ export class AgentRuntimeAdapter {
     }
 
     this.assertRunBudget(phase);
+    await this.onCallStart?.({ phase, input });
     let rawResult;
     try {
       rawResult = await this.invoke(phase, input);

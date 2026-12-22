@@ -1,0 +1,2 @@
+# The demo and the tests compare file contents: same line endings on every system.
+* text=auto eol=lf

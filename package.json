@@ -15,7 +15,8 @@
     "audit": "node src/cli.js audit --config ./config/harness.config.example.json",
     "doctor": "node src/cli.js doctor --config ./config/harness.config.example.json",
     "review": "node src/cli.js review --config ./config/harness.config.example.json",
-    "test": "node --test",
+    "demo": "node demo/run-demo.js",
+    "test": "node --test \"tests/**/*.test.js\"",
     "lint": "eslint ."
   },
   "engines": {

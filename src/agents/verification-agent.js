@@ -2,7 +2,7 @@ import { loadPrompt } from "../prompts/load-prompt.js";
 import { VerificationService } from "../verification/verification-service.js";
 import { AgentPromptContextBuilder } from "../agent-runtime/agent-prompt-context.js";
 import { deferredStatusOf, isRunStoppedError } from "../agent-runtime/runtime-usage-ledger.js";
-import { inferChangeType } from "../adapters/bitbucket-adapter.js";
+import { buildChangeNames } from "../execution/change-names.js";
 import { buildTargetPolicy, capAgentConfidence, collectTargetViolations } from "../targeting/target-policy.js";
 
 function unique(values) {
@@ -11,18 +11,6 @@ function unique(values) {
 
 function normalizeList(values) {
   return Array.isArray(values) ? values.filter(Boolean) : [];
-}
-
-function compactSingleLine(value, maxLength) {
-  const normalized = `${value ?? ""}`.replace(/\s+/g, " ").trim();
-  if (!maxLength || normalized.length <= maxLength) {
-    return normalized;
-  }
-
-  return normalized
-    .slice(0, Math.max(0, maxLength - 1))
-    .replace(/\s+\S*$/, "")
-    .trim();
 }
 
 export class VerificationAgent {
@@ -123,28 +111,6 @@ export class VerificationAgent {
 
   buildBranchName(ticket) {
     return this.bitbucketAdapter.planBranch(ticket);
-  }
-
-  buildCommitMessage(ticket, analysis) {
-    const summary = analysis?.proposedFix?.summary?.trim() || ticket.summary;
-    const prefix = `${inferChangeType(ticket)}(${ticket.key}): `;
-    const fallback = "implement ticket fix";
-    const compactSummary = compactSingleLine(
-      summary,
-      this.service.config.maxCommitMessageLength - prefix.length
-    ) || fallback;
-    return `${prefix}${compactSummary}`;
-  }
-
-  buildPullRequestTitle(ticket, analysis) {
-    const summary = analysis?.proposedFix?.summary?.trim() || ticket.summary;
-    const prefix = `[${ticket.key}] `;
-    const fallback = "Implement ticket fix";
-    const compactSummary = compactSingleLine(
-      summary,
-      this.service.config.maxPullRequestTitleLength - prefix.length
-    ) || fallback;
-    return `${prefix}${compactSummary}`;
   }
 
   applyAnalysisToDecision(decision, analysis) {
@@ -418,12 +384,9 @@ export class VerificationAgent {
       const analyzedDecision = this.applyAnalysisToDecision(item.decision, codeAnalysis);
       const scopedTicket = this.buildScopedTicket(item.ticket, analyzedDecision);
       const branchName = this.buildBranchName(scopedTicket);
-      const commitMessage = this.buildCommitMessage(scopedTicket, codeAnalysis);
-      const pullRequestTitle = this.buildPullRequestTitle(scopedTicket, codeAnalysis);
       const payload = {
         branchName,
-        commitMessage,
-        pullRequestTitle
+        ...buildChangeNames(scopedTicket, codeAnalysis, this.service.config)
       };
 
       const auditLoop = await this.runAuditLoop(

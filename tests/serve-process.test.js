@@ -126,6 +126,8 @@ test("a shutdown in the middle of the implementation is orderly and visible", as
 
   assert.equal((await call("GET", "/health", {})).state, "running");
   assert.equal(project.state.claims.size, 1);
+  const { items: [item] } = await call("GET", "/admin/items");
+  assert.deepEqual([item.status, item.phase, item.repoTarget], ["running", "implementation", "public-web"]);
   assert.equal((await call("POST", "/admin/shutdown")).state, "stopping");
   assert.equal((await call("GET", "/health", {}).catch(() => ({ state: "stopping" }))).state, "stopping");
   assert.deepEqual(await service.exited, { code: 0, signal: null });
@@ -133,6 +135,12 @@ test("a shutdown in the middle of the implementation is orderly and visible", as
   assert.deepEqual([cycle.status, cycle.reasonCode], ["interrupted", "shutdown"]);
   assert.equal(await git(project.worktree, "status", "--porcelain"), "");
   assertTidy(project);
+
+  await project.claude.setScenario({ phases: writesSum("a + b") });
+  const restarted = await start();
+  await restarted.until(() => restarted.stdout.includes("exodia.pr.opened"));
+  await call("POST", "/admin/shutdown");
+  assert.equal((await restarted.exited).code, 0);
 });
 
 test("SIGTERM takes the same way out", { skip: process.platform === "win32" && "no signals on Windows" }, async (t) => {

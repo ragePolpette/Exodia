@@ -1,9 +1,4 @@
-import { inferChangeType } from "../adapters/bitbucket-adapter.js";
 export class ExecutionService {
-  buildCommitMessage(ticket) {
-    return `${inferChangeType(ticket)}(${ticket.key}): ${ticket.summary}`;
-  }
-
   resolveTrustLevel({ executionConfig, bitbucketKind }) {
     const trustLevel =
       executionConfig.trustLevel ||

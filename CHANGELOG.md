@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
+- `npm run demo`: the whole unattended loop in a throwaway repository, without credentials: ticket, pull request, review round, two attempts to take over the agent, merge, lesson, and a second ticket that uses it. The agent is scripted; `npm run demo -- --live` uses `claude -p`, and `--memory <url>` a running `llm-memory`. See `demo/README.md`.
+- CI runs the tests and the scripted demo on Linux and Windows.
 - `llm-memory` is now a real part of the run. Before the analysis Exodia recalls related memories, the key memories of the project, and those bound to the files a ticket mentions; analysis, audit, and implementation receive them as `memory.recall`. The ids are listed in the decision, in the reports, and in the pull request description ("Memory used").
 - Curated writing to `llm-memory`: what the harness observes is stored as notes that expire (`memory.note`). Only an authorized human clarification (`decision`) and a merged pull request (`lesson`, with paths and evidence) become durable memories (`memory.save`). A declined pull request is stored as a `pr_declined` note.
 - Real execution claims the worktree through `llm-memory` before touching git and releases it at the end. A worktree claimed by another run blocks the ticket; an unavailable memory does not. The claim key is made of the worktree name and the repository target, never of an absolute path.
@@ -29,6 +31,12 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- `targeting.rules[].target` accepts any name. Records accepted only the three names of the example configuration, so every ticket of any other product failed with "Unsupported product target".
+- The commit message and the pull request title that are published are the ones verification checked. Execution built its own without the length limits, and the server refuses a title of more than 200 characters after the branch has been pushed.
+- After an orderly stop in the middle of a cycle, the next start takes the work up at once instead of waiting for the interval. After a crash the interval still applies.
+- `/admin/items` shows the step a ticket is at (`analysis`, `audit`, `implementation`, `implementation_verification`) and its repository while it is being worked on; it said `triage` until the end.
+- The agents write plans, summaries, and replies in the language of the ticket or of the review comment.
+- The decimals of a computed number such as `0.30000000000000004` are no longer redacted as a phone number.
 - An audit that failed because of the runtime was remembered as `needs_review`, so the ticket was never tried again. It is now remembered as `runtime_error` and asks nobody for a clarification.
 - With `verification.enabled: false` a candidate waiting for human approval, or rejected, still reached execution.
 - A ticket blocked because its worktree was claimed by another run is no longer remembered as blocked.

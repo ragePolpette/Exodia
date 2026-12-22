@@ -10,6 +10,8 @@ Obiettivo:
 - marcare quelli plausibili per analisi tecnica successiva
 - evitare loop sui ticket gia` scartati o gia` in lavorazione
 
+Scrivi i testi per le persone (motivi, piano, domande) nella lingua del ticket: finiscono nel ticket e nella pull request.
+
 ## Product Target Canonico
 
 Usa solo i target supportati dal run corrente.

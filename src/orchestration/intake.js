@@ -10,6 +10,10 @@ import { toPublicUrl } from "./work-item-store.js";
 const firstRetryMinutes = 30;
 const maxRetryMinutes = 24 * 60;
 
+function isKnownRepo(repoTarget) {
+  return Boolean(repoTarget) && repoTarget !== "UNKNOWN";
+}
+
 export function nextAttempt(attempts, retry, now = Date.now()) {
   if (!retry) {
     return { count: 0, retryAt: "" };
@@ -31,8 +35,10 @@ export class TicketIntake {
 
   async run() {
     const awaitingBefore = await this.listAwaiting();
+    const { agentRuntime } = this.services;
     let summary;
     try {
+      agentRuntime.onCallStart = (call) => this.recordProgress(call);
       summary = await runHarness({
         context: this.context,
         services: this.services,
@@ -41,6 +47,8 @@ export class TicketIntake {
     } catch (error) {
       await this.recordCrash(error);
       throw error;
+    } finally {
+      agentRuntime.onCallStart = null;
     }
 
     if (!summary.idle) {
@@ -78,13 +86,23 @@ export class TicketIntake {
       const repoTarget = ticket.repoTarget ?? ticket.repo_target ?? "";
       await this.workItems.update(ticket.key, {
         summary: ticket.summary ?? "",
-        ...(repoTarget ? { repoTarget } : {}),
+        ...(isKnownRepo(repoTarget) ? { repoTarget } : {}),
         phase: "triage",
         status: "running",
         reason: ""
       });
     }
     return selected;
+  }
+
+  /** A ticket takes minutes: whoever looks at it sees the step it is at. */
+  async recordProgress({ phase, input }) {
+    const ticketKey = input.ticket?.key;
+    if (!this.worked.includes(ticketKey)) {
+      return;
+    }
+    const repoTarget = input.mapping?.repoTarget ?? input.ticket.repoTarget ?? "";
+    await this.workItems.update(ticketKey, { phase, ...(isKnownRepo(repoTarget) ? { repoTarget } : {}) });
   }
 
   async recordResult(summary, ticketKey, { awaiting, awaitingBefore }) {

@@ -1,7 +1,5 @@
 export const supportedModes = ["triage-only", "triage-and-execution"];
 
-export const productTargets = ["legacy", "public-app", "automation-bot", "unknown"];
-
 export const triageStatuses = [
   "skipped_out_of_scope",
   "skipped_already_rejected",
@@ -31,9 +29,10 @@ export function assertTriageStatus(status) {
   }
 }
 
+/** Only the shape: which targets exist is decided by targeting.rules and enforced by the target policy. */
 export function assertProductTarget(target) {
-  if (!productTargets.includes(target)) {
-    throw new Error(`Unsupported product target: ${target}`);
+  if (typeof target !== "string" || !/^[^\p{Cc}]{1,100}$/u.test(target)) {
+    throw new Error(`Invalid product target: ${JSON.stringify(target)}`);
   }
 }
 

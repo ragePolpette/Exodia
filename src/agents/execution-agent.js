@@ -8,7 +8,7 @@ import { VerificationService } from "../verification/verification-service.js";
 import { AgentPromptContextBuilder } from "../agent-runtime/agent-prompt-context.js";
 import { isDeferredStatus } from "../contracts/harness-contracts.js";
 import { createRunCancelledError, deferredStatusOf, isRunStoppedError } from "../agent-runtime/runtime-usage-ledger.js";
-import { inferChangeType } from "../adapters/bitbucket-adapter.js";
+import { buildChangeNames } from "../execution/change-names.js";
 import { redactText } from "../security/redaction.js";
 
 function unique(values) {
@@ -185,16 +185,7 @@ export class ExecutionAgent {
   buildInitialPayload(ticket, analysis) {
     return {
       branchName: this.bitbucketAdapter.planBranch(ticket),
-      commitMessage: sanitizeSingleLine(
-        analysis?.proposedFix?.summary
-          ? `${inferChangeType(ticket)}(${ticket.key}): ${analysis.proposedFix.summary}`
-          : this.service.buildCommitMessage(ticket)
-      ),
-      pullRequestTitle: sanitizeSingleLine(
-        analysis?.proposedFix?.summary
-          ? `[${ticket.key}] ${analysis.proposedFix.summary}`
-          : `[${ticket.key}] ${ticket.summary}`
-      )
+      ...buildChangeNames(ticket, analysis, this.verificationService.config)
     };
   }
 

@@ -174,7 +174,9 @@ test("after a hard kill the next start recovers the lock, the claim and the work
   const { children: [{ pid: agentPid }] } = JSON.parse(await readFile(project.config.unattended.activeProcessesFile, "utf8"));
   killed.child.kill("SIGKILL");
   await killed.exited;
-  assert.equal(isAlive(agentPid), true, "the agent outlives Exodia");
+  if (process.platform !== "win32") {
+    assert.equal(isAlive(agentPid), true, "the agent outlives Exodia");
+  } // Windows ends the agent together with Exodia.
   assert.equal(existsSync(project.config.scheduling.lockFile), true);
   assert.equal(project.state.claims.size, 1);
 
@@ -195,7 +197,7 @@ test("after a hard kill the next start recovers the lock, the claim and the work
 
 test("a shutdown while Exodia is still starting ends in time and starts nothing", async (t) => {
   // An llm-memory that accepts the connection and never answers holds up the recovery.
-  const silent = net.createServer(() => {}).listen(0, "127.0.0.1");
+  const silent = net.createServer((socket) => socket.on("error", () => {})).listen(0, "127.0.0.1");
   await once(silent, "listening");
   t.after(() => silent.close());
   const { project, start, call } = await createService(t);

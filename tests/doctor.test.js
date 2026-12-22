@@ -101,6 +101,8 @@ test("real execution without policies fails, line by line", async () => {
   assert.match(problems, /allowedCommandPrefixes is empty/);
   assert.match(problems, /allowRealPrs must be true/);
   assert.match(problems, /bitbucket\.kind/);
+  const warnings = find(result, "policies").filter((check) => check.status === "warn").map((check) => check.detail).join("\n");
+  assert.match(warnings, /followUp\.allowedReviewers is empty/);
   assert.equal(result.status, "failed");
 });
 

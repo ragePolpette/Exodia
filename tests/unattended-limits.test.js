@@ -5,7 +5,7 @@ import path from "node:path";
 
 import { JiraAdapter } from "../src/adapters/jira-adapter.js";
 import { buildWorktreeKey } from "../src/memory/worktree-claim.js";
-import { phaseOutputs } from "./helpers/fake-claude.js";
+import { git, phaseOutputs } from "./helpers/fake-claude.js";
 import { createUnattendedProject, reviewer, writesSum } from "./helpers/unattended-project.js";
 
 const twoTickets = ["WEB-1", "WEB-2"].map((key) => ({ key, projectKey: "WEB", summary: `Fix ${key}`, description: "x" }));
@@ -218,14 +218,18 @@ test("tests that run out of time are tried again", async (t) => {
   assert.equal((await project.cycle()).pullRequestsOpened, 1);
 });
 
-test("the analysis of a ticket reads the base branch, not the branch of the ticket before", async (t) => {
+test("the analysis of a ticket reads the base branch as it is now, not the branch of the ticket before", async (t) => {
   const project = await createUnattendedProject(t, { tickets: twoTickets });
   await project.cycle();
   const seen = path.join(project.root, "seen.txt").replaceAll("\\", "/");
-  const analysis = { output: phaseOutputs.analysis, commands: [["git", "diff", "origin/main", `--output=${seen}`]] };
+  const analysis = { output: phaseOutputs.analysis, commands: [["git", "log", "-1", "--format=%s", `--output=${seen}`]] };
   await project.claude.setScenario({ phases: { ...writesSum("a + b"), analysis } });
+  const people = path.join(project.root, "people");
+  await git(project.root, "clone", "-q", project.origin, people);
+  await git(people, "commit", "-q", "--allow-empty", "-m", "Merged in the meantime");
+  await git(people, "push", "-q", "origin", "HEAD:main");
 
   await project.cycle();
 
-  assert.equal(await readFile(seen, "utf8"), "");
+  assert.equal((await readFile(seen, "utf8")).trim(), "Merged in the meantime");
 });

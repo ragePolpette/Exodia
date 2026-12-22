@@ -31,6 +31,11 @@ function inferProductTarget(ticket, mapping = {}, targeting) {
   );
 }
 
+/** The Jira adapter writes UNKNOWN when the ticket names no repository: then the rules decide. */
+function knownRepoTarget(...candidates) {
+  return candidates.find((value) => value && value !== "UNKNOWN") ?? "UNKNOWN";
+}
+
 /**
  * Deterministic ticket -> codebase mapping: explicit ticket fields first, then targeting rules.
  * Code understanding is not done here; the analysis agent reads the target worktree for that.
@@ -51,7 +56,7 @@ export class TicketMapper {
 
     return {
       productTarget,
-      repoTarget: mapping.repoTarget ?? ticket.repoTarget ?? defaults.repoTarget,
+      repoTarget: knownRepoTarget(mapping.repoTarget, ticket.repoTarget, defaults.repoTarget),
       area: mapping.area ?? inferredScope,
       inScope,
       feasibility: mapping.feasibility ?? ticket.feasibility ?? defaults.feasibility,

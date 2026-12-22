@@ -139,7 +139,7 @@ test("a merged pull request becomes a lesson with evidence and paths", async () 
     agent_id: "exodia",
     type: "lesson",
     title: "GEN-1: Import drops the last row",
-    statement: "GEN-1 was fixed in legacy/core-app. Read until the end of the file.",
+    statement: "GEN-1 was fixed in repository core-app, product legacy. Read until the end of the file.",
     why: "The loop stopped one row early. A person reviewed and merged pull request 12.",
     evidence: [
       { kind: "external", ref: "https://example.invalid/pr/12" },

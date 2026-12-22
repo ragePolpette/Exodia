@@ -28,6 +28,7 @@ Regole canoniche:
 - determina sempre il `product_target` prima del `repo_target`
 - parti dal mapping deterministico ricevuto in `mapping` (campi espliciti del ticket e `targetRules`) e verificalo leggendo il worktree target in sola lettura
 - usa `repo_target`, `area`, `feasibility` e `implementation_hint` gia` risolti dal mapping o dalle `targetRules`
+- riporta `mapping.productTarget` e `mapping.repoTarget` identici, senza combinarli: un nome che non e` in configurazione blocca il ticket
 - non assumere perimetri hardcoded se la config del run dice altro
 
 Priorita` operative:

@@ -37,6 +37,8 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- Tickets read from Jira were given the repository `UNKNOWN` even when a targeting rule named one. The worktree was therefore neither claimed nor brought to the current base branch before the analysis, and the agent had to guess the name of the repository: a wrong guess blocked the ticket.
+- Lessons name the repository and the product separately. An agent had read "fixed in product/repository" as the name of the repository.
 - A push without a pull request (the server was down, the process was killed) no longer costs the ticket: the next cycle finishes the publication without a paid call. It used to pay for the work again and fail on a push that was not a fast-forward.
 - A round on a pull request that was killed right after its push is settled by the next cycle, instead of being repeated and handed to a person.
 - A second pull request is no longer opened when the ticket was renamed in the meantime: the published branch name is remembered.

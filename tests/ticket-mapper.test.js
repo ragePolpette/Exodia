@@ -20,6 +20,11 @@ test("TicketMapper finds the product target from text, then from the project key
   }
 });
 
+test("a ticket that names no repository gets the one of its rule", () => {
+  const ticket = { key: "WEB-10", projectKey: "WEB", summary: "Total is wrong", repoTarget: "UNKNOWN" };
+  assert.equal(new TicketMapper().mapTicketToCodebase(ticket).repoTarget, "public-web");
+});
+
 test("TicketMapper leaves unmatched tickets out of scope", () => {
   const mapping = new TicketMapper().mapTicketToCodebase({ key: "ZZZ-1", summary: "Printer is jammed" });
   assert.equal(mapping.productTarget, "unknown");

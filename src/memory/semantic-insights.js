@@ -8,6 +8,11 @@ function unique(values) {
   return [...new Set(values.filter(Boolean))];
 }
 
+// Not "product/repository": a later analysis takes that for the name of the repository.
+function describeTarget(productTarget, repoTarget) {
+  return `repository ${repoTarget}, product ${productTarget}`;
+}
+
 function joinSentences(values) {
   return values
     .map((value) => `${value ?? ""}`.trim())
@@ -48,7 +53,7 @@ export function buildTriageInsight(ticket, mapping, decision, redaction) {
       decision.repo_target
     ]),
     content: redactText([
-      `${ticket.key} triage => ${decision.product_target}/${decision.repo_target} [${decision.status_decision}]`,
+      `${ticket.key} triage => ${describeTarget(decision.product_target, decision.repo_target)} [${decision.status_decision}]`,
       decision.short_reason,
       decision.implementation_hint ? `hint: ${decision.implementation_hint}` : "",
       pathHints.length > 0 ? `paths: ${pathHints.join(", ")}` : ""
@@ -144,7 +149,7 @@ export function buildClarificationInsight(ticket, interaction, summary, redactio
       ? {
           type: "decision",
           title: redactText(`${ticket.key}: ${ticket.summary || "human clarification"}`, redaction),
-          statement: `${ticket.key} (${productTarget}/${repoTarget}): ${answer}`,
+          statement: `${ticket.key} (${describeTarget(productTarget, repoTarget)}): ${answer}`,
           why: question
             ? `Answer given by an authorized person to: ${question}`
             : "Answer given by an authorized person to a question from Exodia",
@@ -205,7 +210,7 @@ export function buildOutcomeInsight(
       ? {
           type: "lesson",
           title: `${ticket.key}: ${summary || fix}`,
-          statement: joinSentences([`${ticket.key} was fixed in ${productTarget}/${repoTarget}`, fix]),
+          statement: joinSentences([`${ticket.key} was fixed in ${describeTarget(productTarget, repoTarget)}`, fix]),
           why: joinSentences([
             redactText(cause, redaction) || summary || "See the ticket for the reported problem",
             `A person reviewed and merged ${reference}`

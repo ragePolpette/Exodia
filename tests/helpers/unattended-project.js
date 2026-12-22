@@ -199,7 +199,8 @@ export async function createUnattendedProject(t, { scenario = {}, tickets, overr
     },
     scheduling: { lockFile: "./data/run.lock" },
     logging: { level: "error" },
-    mockTickets: tickets ?? [ticket],
+    // As the Jira adapter returns them: the ticket names no repository.
+    mockTickets: (tickets ?? [ticket]).map((entry) => ({ repoTarget: "UNKNOWN", ...entry })),
     ...overrides
   };
   await writeFile(configPath, JSON.stringify(config));

@@ -4,7 +4,7 @@
   "private": true,
   "license": "MIT",
   "type": "module",
-  "description": "Local-first ticket triage and controlled execution harness with MCP-ready adapters.",
+  "description": "Turns tickets into pull requests unattended, on your own machine: a coding agent writes, Exodia checks and publishes, a person merges.",
   "scripts": {
     "start": "node src/cli.js run",
     "dry-run": "node src/cli.js run --config ./config/harness.config.example.json --dry-run",

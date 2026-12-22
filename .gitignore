@@ -1,6 +1,5 @@
 data/
 node_modules/
-docs/
 config/local/
 config/*.local.json
 config/*.local.toml

@@ -6,6 +6,7 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
+- Documentation in `docs/`: architecture, threat model with the test behind each control, configuration, operations, and a case study with the measured live runs. The README is shorter and points there. The hygiene scan covers `docs/` and `SECURITY.md`.
 - `npm run demo`: the whole unattended loop in a throwaway repository, without credentials: ticket, pull request, review round, two attempts to take over the agent, merge, lesson, and a second ticket that uses it. The agent is scripted; `npm run demo -- --live` uses `claude -p`, and `--memory <url>` a running `llm-memory`. See `demo/README.md`.
 - CI runs the tests and the scripted demo on Linux and Windows.
 - `llm-memory` is now a real part of the run. Before the analysis Exodia recalls related memories, the key memories of the project, and those bound to the files a ticket mentions; analysis, audit, and implementation receive them as `memory.recall`. The ids are listed in the decision, in the reports, and in the pull request description ("Memory used").

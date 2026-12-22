@@ -7,7 +7,7 @@ npm ci
 npm run demo
 ```
 
-It needs Node 22 and git, no credentials and no network. It takes about 20 seconds and ends with exit code 0 when every check passed.
+It needs Node 22 and git, no credentials and no network. It takes between 20 seconds and a minute, depending on the machine, and ends with exit code 0 when every check passed.
 
 ## What happens
 

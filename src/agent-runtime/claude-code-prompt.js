@@ -3,6 +3,7 @@ import { UNTRUSTED_INPUT_INSTRUCTION, wrapUntrustedPayload } from "./untrusted-i
 const phaseRules = {
   analysis: [
     "Inspect the code in the working directory before answering and name the files the fix touches.",
+    "proposedFix.summary becomes the commit message and the pull request title: one sentence of at most 80 characters that says what changes, such as \"Round invoice totals to the cent\". Details go in steps[].",
     "Plan code changes and checks only: Exodia generates branch, commit and pull request names itself.",
     "status proposal_ready: the ticket is actionable and no blocking question is needed.",
     "status needs_human: a human answer is required before deciding; put it in questions[].",
@@ -58,6 +59,7 @@ export function buildClaudeCodePrompt({ phase, input = {}, toolPolicy }) {
       `You are the ${phase} runtime of Exodia, running unattended: nobody can answer you, so put every question in questions[].`,
       ...describeTools(phase, toolPolicy),
       ...(phaseRules[phase] ?? []),
+      "Write every text in the language of the ticket or, when you answer a review, of its comments, whatever the language of these instructions.",
       "Use empty arrays when there is nothing to list; mark a question blocking only when work cannot continue without the answer."
     ]
       .filter(Boolean)

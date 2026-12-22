@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { runHarness } from "./orchestration/run-harness.js";
+import { renderDoctorReport, runDoctor } from "./doctor/doctor-service.js";
 import { loadConfig } from "./config/load-config.js";
 import { InteractionStore } from "./interaction/interaction-store.js";
 import { collectMonitoringSnapshot } from "./monitoring/monitoring-service.js";
@@ -22,6 +23,8 @@ function parseArgs(argv) {
     limit: 20,
     profile: "",
     ignoreLock: false,
+    probe: false,
+    json: false,
     help: false
   };
 
@@ -83,6 +86,16 @@ function parseArgs(argv) {
       continue;
     }
 
+    if (value === "--probe") {
+      options.probe = true;
+      continue;
+    }
+
+    if (value === "--json") {
+      options.json = true;
+      continue;
+    }
+
     if (value === "--help" || value === "-h") {
       options.help = true;
     }
@@ -103,6 +116,7 @@ function renderHelp() {
     "  node src/cli.js questions --config ./config/harness.config.example.json",
     "  node src/cli.js monitor --config ./config/harness.config.example.json --limit 20",
     "  node src/cli.js schedule-run --config ./config/harness.config.example.json --profile triage",
+    "  node src/cli.js doctor --config ./config/harness.config.claude-code.example.json --probe",
     "",
     "Commands:",
     "  run      triage + execution",
@@ -112,6 +126,7 @@ function renderHelp() {
     "  review   publish-readiness review for docs, examples and hygiene",
     "  questions list pending human-in-the-loop questions",
     "  monitor  aggregate local run summaries and JSONL logs",
+    "  doctor   check node, git, agent runtime, target worktree, policies and MCP servers",
     "  schedule-run run a configured manual scheduling profile with a lock file",
     "",
     "Options:",
@@ -124,6 +139,8 @@ function renderHelp() {
     "  --limit <n>       number of recent runs for monitor",
     "  --profile <name>  scheduling profile name for schedule-run",
     "  --ignore-lock     bypass run lock protection for run, triage, execute and schedule-run",
+    "  --probe           doctor: also make one minimal paid runtime call",
+    "  --json            doctor: machine-readable output",
     "  --help            show this help"
   ].join("\n");
 }
@@ -169,6 +186,15 @@ async function main() {
     const workspaceRoot = await resolveWorkspaceRootForChecks(config, process.cwd());
     const result = await runPublishReadinessReview(workspaceRoot, config.verification?.sensitiveScan);
     console.log(renderPublishReadinessReport(result));
+    if (result.status !== "passed") {
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  if (options.command === "doctor") {
+    const result = await runDoctor(await loadConfig(options.configPath), { probe: options.probe });
+    console.log(options.json ? JSON.stringify(result, null, 2) : renderDoctorReport(result));
     if (result.status !== "passed") {
       process.exitCode = 1;
     }

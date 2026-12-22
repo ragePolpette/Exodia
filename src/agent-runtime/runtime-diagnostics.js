@@ -77,13 +77,28 @@ export function failureKindFromDiagnostics(diagnostics = {}) {
   if (diagnostics?.timedOut || code.includes("TIMEOUT")) {
     return "runtime_timeout";
   }
+  if (code.includes("MAX_TURNS")) {
+    return "runtime_max_turns";
+  }
+  if (code.includes("CALL_BUDGET")) {
+    return "runtime_call_budget_exceeded";
+  }
+  if (code.includes("NOT_AUTHENTICATED")) {
+    return "runtime_not_authenticated";
+  }
+  if (code.includes("NOT_FOUND") || code.includes("UNSUPPORTED_CLI")) {
+    return "runtime_unavailable";
+  }
+  if (code.includes("STRUCTURED_OUTPUT")) {
+    return "runtime_missing_structured_output";
+  }
   if (code.includes("INVALID_JSON")) {
     return "runtime_invalid_json";
   }
   if (code.includes("SUBPROCESS")) {
     return "runtime_subprocess_failed";
   }
-  if (code.includes("HTTP") || code.includes("REQUEST")) {
+  if (code.includes("HTTP") || code.includes("REQUEST") || code.includes("API_ERROR")) {
     return "runtime_request_failed";
   }
   return "runtime_failed";

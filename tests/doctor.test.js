@@ -1,0 +1,194 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { loadConfig } from "../src/config/load-config.js";
+import { renderDoctorReport, runDoctor } from "../src/doctor/doctor-service.js";
+import { requiredToolsByAdapter } from "../src/doctor/mcp-checks.js";
+import { checkWorkspace } from "../src/doctor/workspace-checks.js";
+import { listServerTools } from "../src/mcp/list-server-tools.js";
+import { createFakeClaude, createTargetWorktree } from "./helpers/fake-claude.js";
+
+const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
+const fakeServer = path.join(repositoryRoot, "tests", "fixtures", "mcp", "fake-mcp-server.mjs");
+
+function find(result, name) {
+  return result.checks.filter((check) => check.name === name);
+}
+
+async function writeConfig(config) {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "exodia-doctor-"));
+  const configPath = path.join(directory, "harness.config.json");
+  await writeFile(configPath, JSON.stringify(config));
+  return configPath;
+}
+
+async function claudeCodeConfig({ scenario, target, ...overrides } = {}) {
+  const fake = await createFakeClaude(scenario);
+  const workspaceRoot = target ?? (await createTargetWorktree());
+  const configPath = await writeConfig({
+    agentRuntime: {
+      enabled: true,
+      provider: "claude-code",
+      workspaceRoot,
+      providers: { "claude-code": { command: fake.command } }
+    },
+    execution: { workspaceRoot },
+    ...overrides
+  });
+  return { config: await loadConfig(configPath), configPath, fake, workspaceRoot };
+}
+
+test("a healthy claude-code setup passes without any paid call", async () => {
+  const { config, fake } = await claudeCodeConfig();
+  const result = await runDoctor(config);
+  assert.equal(result.status, "passed", renderDoctorReport(result));
+  assert.match(find(result, "runtime")[0].detail, /2\.1\.355 supports every hardening flag/);
+  assert.equal(find(result, "runtime:auth")[0].status, "pass");
+  assert.equal((await fake.calls()).length, 0);
+});
+
+test("--probe makes exactly one read-only call", async () => {
+  const { config, fake } = await claudeCodeConfig();
+  const result = await runDoctor(config, { probe: true });
+  assert.match(find(result, "runtime:probe")[0].detail, /cost \$0\.0100/);
+  const calls = await fake.calls();
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].args.includes("Read,Grep,Glob"));
+});
+
+test("an old or signed-out CLI fails the runtime checks", async () => {
+  const old = await claudeCodeConfig({ scenario: { version: "2.0.0", unsupportedFlags: ["--restricted"] } });
+  const oldResult = await runDoctor(old.config);
+  assert.equal(oldResult.status, "failed");
+  assert.match(find(oldResult, "runtime")[0].detail, /does not support --restricted/);
+
+  const signedOut = await claudeCodeConfig({ scenario: { loggedIn: false } });
+  assert.equal(find(await runDoctor(signedOut.config), "runtime:auth")[0].status, "fail");
+});
+
+test("the workspace must be a separate, clean git worktree", async () => {
+  const { config, workspaceRoot } = await claudeCodeConfig();
+  const real = { ...config, execution: { ...config.execution, dryRun: false } };
+  assert.equal((await checkWorkspace(config)).status, "pass");
+  assert.match((await checkWorkspace(config, { repositoryRoot: workspaceRoot })).detail, /Exodia repository itself/);
+
+  await writeFile(path.join(workspaceRoot, "dirty.txt"), "x");
+  assert.equal((await checkWorkspace(config)).status, "warn");
+  assert.equal((await checkWorkspace(real)).status, "fail");
+
+  const elsewhere = { ...real, agentRuntime: { ...config.agentRuntime, workspaceRoot: await createTargetWorktree() } };
+  assert.match((await checkWorkspace(elsewhere)).detail, /different directories/);
+
+  const noGit = await mkdtemp(path.join(os.tmpdir(), "exodia-no-git-"));
+  const plain = { ...config, execution: { workspaceRoot: noGit }, agentRuntime: { ...config.agentRuntime, workspaceRoot: noGit } };
+  assert.match((await checkWorkspace(plain)).detail, /not a readable git worktree/);
+});
+
+test("real execution without policies fails, line by line", async () => {
+  const { config } = await claudeCodeConfig({
+    execution: { enabled: true, dryRun: false },
+    verification: { allowedCommandPrefixes: [] }
+  });
+  const result = await runDoctor(config);
+  const problems = find(result, "policies").filter((check) => check.status === "fail").map((check) => check.detail).join("\n");
+  assert.match(problems, /allowedPathPrefixesByRepo is empty/);
+  assert.match(problems, /allowedCommandPrefixes is empty/);
+  assert.match(problems, /allowRealPrs must be true/);
+  assert.match(problems, /bitbucket\.kind/);
+  assert.equal(result.status, "failed");
+});
+
+async function mcpConfig(registry, { envPassthrough = [], mode = "external" } = {}) {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "exodia-doctor-mcp-"));
+  const registryFile = path.join(directory, "servers.toml");
+  await writeFile(registryFile, registry);
+  return loadConfig(
+    await writeConfig({
+      adapters: {
+        jira: { kind: "mcp", mcp: { server: "atlassian_rovo_mcp" } },
+        llmMemory: { kind: "mcp", mcp: { server: "llm-memory" } },
+        bitbucket: { kind: "mcp", mcp: { server: "llm-bitbucket-mcp" } }
+      },
+      mcpBridge: { mode, command: "node", args: ["src/mcp/run-bridge.js", "--registry", registryFile], envPassthrough }
+    })
+  );
+}
+
+const stdioEntry = (name, tools) =>
+  [
+    `[mcp_servers.${name}]`,
+    `command = ${JSON.stringify(process.execPath).replaceAll("\\\\", "/")}`,
+    `args = ${JSON.stringify([fakeServer.replaceAll("\\", "/"), "stdio", tools.join(",")])}`
+  ].join("\n");
+
+async function startHttpServer(t, tools, bearer = "") {
+  const child = spawn(process.execPath, [fakeServer, "http", tools.join(","), bearer], { stdio: ["ignore", "pipe", "inherit"] });
+  t.after(() => child.kill());
+  const [chunk] = await once(child.stdout, "data");
+  return `http://127.0.0.1:${`${chunk}`.trim()}/mcp`;
+}
+
+test("MCP servers are checked over stdio and HTTP for the tools Exodia calls", async (t) => {
+  const url = await startHttpServer(t, requiredToolsByAdapter.llmMemory, "test-bearer");
+  const registry = [
+    stdioEntry("atlassian-rovo-mcp", requiredToolsByAdapter.jira),
+    `[mcp_servers.llm-memory]\nurl = "${url}"\nbearer_token_env_var = "MEMORY_TOKEN"`,
+    stdioEntry("llm-bitbucket-mcp", requiredToolsByAdapter.bitbucket.slice(0, -1))
+  ].join("\n\n");
+  const processEnv = { ...process.env, MEMORY_TOKEN: "test-bearer" };
+
+  const result = await runDoctor(await mcpConfig(registry, { envPassthrough: ["MEMORY_TOKEN"] }), { processEnv });
+  assert.equal(find(result, "mcp:jira")[0].status, "pass", renderDoctorReport(result));
+  assert.equal(find(result, "mcp:llmMemory")[0].status, "pass", renderDoctorReport(result));
+  assert.match(find(result, "mcp:bitbucket")[0].detail, /does not expose: reply_to_pull_request_comment/);
+  assert.equal(result.status, "failed");
+
+  const hidden = await runDoctor(await mcpConfig(registry), { processEnv });
+  assert.match(find(hidden, "mcp:llmMemory")[0].detail, /MEMORY_TOKEN to mcpBridge\.envPassthrough/);
+
+  const wrongToken = { ...processEnv, MEMORY_TOKEN: "another-token" };
+  const refused = await runDoctor(await mcpConfig(registry, { envPassthrough: ["MEMORY_TOKEN"] }), { processEnv: wrongToken });
+  assert.match(find(refused, "mcp:llmMemory")[0].detail, /not reachable/);
+  assert.doesNotMatch(JSON.stringify(refused), /another-token/);
+});
+
+test("unknown, unreachable and silent MCP servers are reported", async () => {
+  const result = await runDoctor(
+    await mcpConfig('[mcp_servers.llm-memory]\nurl = "http://127.0.0.1:9/mcp"\n\n[mcp_servers.llm-bitbucket-mcp]\nenabled = true')
+  );
+  assert.match(find(result, "mcp:jira")[0].detail, /not in the registry/);
+  assert.match(find(result, "mcp:llmMemory")[0].detail, /not reachable/);
+  assert.match(find(result, "mcp:bitbucket")[0].detail, /neither url nor command/);
+
+  await assert.rejects(
+    listServerTools({ command: process.execPath, args: ["-e", "setInterval(() => {}, 1000)"] }, { timeoutMs: 300 }),
+    /no answer within 300ms/
+  );
+
+  const fixtures = await runDoctor(await mcpConfig("", { mode: "fixture" }));
+  assert.equal(find(fixtures, "mcp")[0].status, "warn");
+});
+
+test("the doctor command prints JSON and exits 1 on failure", async () => {
+  const run = (configPath) =>
+    new Promise((resolve) => {
+      execFile(
+        process.execPath,
+        [path.join(repositoryRoot, "src", "cli.js"), "doctor", "--config", configPath, "--json"],
+        (error, stdout) => resolve({ code: error?.code ?? 0, result: JSON.parse(stdout) })
+      );
+    });
+  const healthy = await claudeCodeConfig();
+  const broken = await claudeCodeConfig({ scenario: { loggedIn: false } });
+  const [passed, failed] = await Promise.all([run(healthy.configPath), run(broken.configPath)]);
+  assert.equal(passed.code, 0);
+  assert.equal(passed.result.status, "passed");
+  assert.equal(failed.code, 1);
+  assert.equal(failed.result.status, "failed");
+});

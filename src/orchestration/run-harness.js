@@ -207,7 +207,7 @@ export async function runHarness({
   });
   const auditTrail = [];
   auditTrail.push(createAuditEntry("run", "harness run started", { mode, dryRun }));
-  const progress = { workflowStore: null, ticketCount: 0 };
+  const progress = { workflowStore: null, agentRuntime: null, ticketCount: 0 };
 
   try {
     assertMode(mode);
@@ -220,6 +220,7 @@ export async function runHarness({
       logger,
       runId: localRunId
     });
+    progress.agentRuntime = agentRuntime;
     const analysisArtifactStore = new AnalysisArtifactStore(new FileMemoryStore(config.agentRuntime.artifactFile));
     const implementationArtifactStore = new ImplementationArtifactStore(
       new FileMemoryStore(config.agentRuntime.implementationArtifactFile)
@@ -330,7 +331,7 @@ export async function runHarness({
     }
     logger.debug("Tickets loaded", { count: tickets.length });
     const triage = await triageAgent.run(tickets);
-    for (const decision of triage) {
+    for (const decision of triage.filter((item) => item.status_decision !== "deferred_budget")) {
       await workflowStore?.recordCandidate(decision);
     }
     auditTrail.push(
@@ -371,7 +372,7 @@ export async function runHarness({
     );
     const verification =
       mode === "triage-and-execution" ? await verificationAgent.run(approvalGate.approvedItems) : [];
-    for (const result of verification) {
+    for (const result of verification.filter((item) => item.status !== "deferred_budget")) {
       await workflowStore?.markPhase(
         result.ticketKey,
         "analysis",
@@ -385,7 +386,7 @@ export async function runHarness({
     }
     const approvedItemsByTicket = new Map(approvalGate.approvedItems.map((item) => [item.ticket.key, item]));
     const reviewMemoryRecords = verification
-      .filter((result) => result.status !== "approved")
+      .filter((result) => !["approved", "deferred_budget"].includes(result.status))
       .map((result) => {
         const item = approvedItemsByTicket.get(result.ticketKey);
         const decision = result.refinedDecision ?? item?.decision ?? {};
@@ -432,7 +433,7 @@ export async function runHarness({
 
     const execution =
       mode === "triage-and-execution" ? await executionAgent.run(executionCandidates) : [];
-    for (const result of execution) {
+    for (const result of execution.filter((item) => item.status !== "deferred_budget")) {
       await workflowStore?.markPhase(
         result.ticketKey,
         result.status === "pr_opened" ? "implementationCheck" : "implementation",
@@ -446,6 +447,7 @@ export async function runHarness({
         result.status
       );
     }
+    const runtimeUsage = agentRuntime.usageLedger.summary();
     const memoryAfter = await ticketMemoryAdapter.listRecords();
     const workflowSnapshot = workflowStore ? await workflowStore.snapshot() : null;
     auditTrail.push(
@@ -517,6 +519,7 @@ export async function runHarness({
         artifactFile: config.agentRuntime.artifactFile,
         implementationArtifactFile: config.agentRuntime.implementationArtifactFile
       },
+      runtimeUsage,
       interactionStats: {
         pending: interactionPreparation.pending.length,
         resolved: interactionPreparation.resolved.length
@@ -577,6 +580,7 @@ export async function runHarness({
         verification,
         verificationCounts,
         executionCounts,
+        runtimeUsage,
         interactionStats: {
           pending: interactionPreparation.pending.length,
           resolved: interactionPreparation.resolved.length
@@ -611,6 +615,7 @@ export async function runHarness({
         triageCounts,
         verificationCounts,
         executionCounts,
+        runtimeUsage,
         interactionStats: summary.interactionStats,
         workflow: workflowSnapshot,
         memory: memoryUsage,
@@ -649,6 +654,7 @@ export async function runHarness({
         dryRun,
         ticketCount: progress.ticketCount,
         workflow: workflowSnapshot ?? null,
+        runtimeUsage: progress.agentRuntime?.usageLedger.summary() ?? null,
         auditTrail
       }
     });

@@ -46,6 +46,10 @@ const defaultSensitiveScan = {
       jsonFieldPolicies: STANDARD_EXAMPLE_FIELD_POLICIES
     },
     {
+      path: "config/harness.config.claude-code.example.json",
+      jsonFieldPolicies: STANDARD_EXAMPLE_FIELD_POLICIES
+    },
+    {
       path: "config/harness.config.triage.codex-local.example.json",
       jsonFieldPolicies: STANDARD_EXAMPLE_FIELD_POLICIES
     }

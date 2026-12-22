@@ -7,11 +7,13 @@ import {
   normalizeImplementationResult
 } from "./agent-runtime-contracts.js";
 import { buildImplementationFailureFromError } from "./runtime-diagnostics.js";
+import { RuntimeUsageLedger, isRunBudgetExhaustedError } from "./runtime-usage-ledger.js";
 
 export class AgentRuntimeAdapter {
-  constructor(config = {}, { logger } = {}) {
+  constructor(config = {}, { logger, usageLedger } = {}) {
     this.config = normalizeAgentRuntimeConfig(config);
     this.logger = logger;
+    this.usageLedger = usageLedger ?? new RuntimeUsageLedger(this.config.budget);
     this.kind = this.config.provider;
     this.provider = this.config.provider;
     this.model = this.resolveModel();
@@ -43,6 +45,16 @@ export class AgentRuntimeAdapter {
     };
   }
 
+  assertRunBudget(phase = "") {
+    this.usageLedger.assertBudget(this.getMetadata(phase));
+  }
+
+  recordUsage(phase, input, usage) {
+    const ticketKey = input?.ticket?.key ?? "";
+    this.usageLedger.record({ phase, ticketKey, usage });
+    this.logger?.info?.("Agent runtime call recorded", { provider: this.provider, phase, ticketKey, ...usage });
+  }
+
   async analyzeTicket(input) {
     return this.execute("analysis", input, normalizeAnalysisResult);
   }
@@ -64,11 +76,12 @@ export class AgentRuntimeAdapter {
       throw new Error(`Agent runtime phase is disabled: ${phase}`);
     }
 
+    this.assertRunBudget(phase);
     let rawResult;
     try {
       rawResult = await this.invoke(phase, input);
     } catch (error) {
-      if (phase !== "implementation") {
+      if (phase !== "implementation" || isRunBudgetExhaustedError(error)) {
         throw error;
       }
 

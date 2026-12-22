@@ -1,4 +1,5 @@
 import { formatMemoryUsed } from "../memory/memory-recall.js";
+import { renderRuntimeUsageLines } from "../reporting/render-runtime-usage.js";
 import { redactText } from "../security/redaction.js";
 
 export function renderExecutionReport(summary) {
@@ -48,6 +49,8 @@ export function renderExecutionReport(summary) {
   for (const [status, count] of executionCountEntries) {
     lines.push(`- ${status}: ${count}`);
   }
+
+  lines.push(...renderRuntimeUsageLines(summary.runtimeUsage));
 
   lines.push("Verification:");
 

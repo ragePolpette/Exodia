@@ -37,7 +37,10 @@ export function buildAdapters({ config, logger, runId = "" }) {
     kinds[name] = adapterConfig.kind;
   }
 
-  const agentRuntime = buildAgentRuntime(config.agentRuntime, logger);
+  const agentRuntime = buildAgentRuntime(config.agentRuntime, logger, {
+    allowedCommandPrefixes: config.verification?.allowedCommandPrefixes,
+    fallbackWorkspaceRoot: config.execution?.workspaceRoot
+  });
 
   logger?.debug("Adapters bootstrapped", kinds);
   logger?.debug("Agent runtime bootstrapped", {

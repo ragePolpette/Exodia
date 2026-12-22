@@ -4,6 +4,8 @@ import { McpToolError, unwrapToolResult } from "../tool-call.js";
 // Limits enforced by llm-bitbucket-mcp (src/lib/tool-policy.js).
 const maxTitleLength = 200;
 const maxDescriptionLength = 10000;
+const maxCommentLength = 10000;
+const maxFailureLogLength = 6000;
 const truncationNote = "\n\n[description truncated by Exodia]";
 
 function clampText(value, maxLength, suffix = "...") {
@@ -41,6 +43,90 @@ export function buildCreatePullRequestArguments(payload = {}) {
     )
   };
 }
+
+function requirePositiveInteger(value, name) {
+  const numeric = Number(value);
+  if (!Number.isInteger(numeric) || numeric < 1) {
+    throw new Error(`Bitbucket bridge received an invalid ${name}: "${value ?? ""}"`);
+  }
+  return numeric;
+}
+
+export function buildPullRequestArguments(payload = {}) {
+  return { ...repositorySelector(payload), pr_id: requirePositiveInteger(payload.pullRequestId, "pull request id") };
+}
+
+export function buildReplyArguments(payload = {}) {
+  return {
+    ...buildPullRequestArguments(payload),
+    parent_id: requirePositiveInteger(payload.commentId, "comment id"),
+    content: clampText(payload.content, maxCommentLength)
+  };
+}
+
+function toComment(comment) {
+  return {
+    id: comment.id,
+    author: comment.author ?? "",
+    text: comment.content ?? "",
+    createdAt: comment.created_on ?? "",
+    parentId: comment.parent_id ?? null,
+    filePath: comment.inline?.path ?? "",
+    line: comment.inline?.to ?? comment.inline?.from ?? null
+  };
+}
+
+function toStatus(status) {
+  return {
+    key: status.key ?? "",
+    name: status.name ?? "",
+    state: `${status.state ?? ""}`.toUpperCase(),
+    description: status.description ?? "",
+    url: status.url ?? "",
+    createdAt: status.created_on ?? "",
+    updatedAt: status.updated_on ?? ""
+  };
+}
+
+// The end of a build log carries the error; the server may return hundreds of kilobytes.
+function toFailedSteps(data) {
+  return (data?.failures ?? []).flatMap((entry) =>
+    (entry.failures ?? []).map((failure) => ({
+      pipeline: entry.pipeline?.build_number ?? null,
+      commitSha: entry.pipeline?.commit_hash ?? "",
+      step: failure.step?.name ?? "",
+      log: `${failure.log ?? ""}`.slice(-maxFailureLogLength)
+    }))
+  );
+}
+
+// Reads and one reply: approving, merging and declining stay out of Exodia's reach on purpose.
+const pullRequestActions = {
+  async getPullRequest(payload, call) {
+    const data = await call("get_pull_request", buildPullRequestArguments(payload));
+    return {
+      ...toPullRequest(data, payload),
+      state: `${data?.state ?? ""}`.toUpperCase(),
+      description: data?.description ?? ""
+    };
+  },
+  async listPullRequestComments(payload, call) {
+    const data = await call("get_pull_request_comments", buildPullRequestArguments(payload));
+    return { comments: (data?.comments ?? []).map(toComment), truncated: Boolean(data?.truncated) };
+  },
+  async listPullRequestStatuses(payload, call) {
+    const data = await call("get_pull_request_statuses", buildPullRequestArguments(payload));
+    return { statuses: (data?.statuses ?? []).map(toStatus) };
+  },
+  async getPullRequestFailureOutput(payload, call) {
+    const data = await call("get_pull_request_pipeline_failure_output", buildPullRequestArguments(payload));
+    return { steps: toFailedSteps(data) };
+  },
+  async replyToPullRequestComment(payload, call) {
+    const data = await call("reply_to_pull_request_comment", buildReplyArguments(payload));
+    return { commentId: data?.comment_id ?? null };
+  }
+};
 
 function toPullRequest(data, payload) {
   return {
@@ -98,6 +184,12 @@ export async function handleBitbucketRequest({ action, payload, callTool }) {
       buildCreatePullRequestArguments(payload)
     );
     return toPullRequest(data, payload);
+  }
+
+  if (Object.hasOwn(pullRequestActions, action)) {
+    return pullRequestActions[action](payload, (toolName, toolArguments) =>
+      callRepositoryTool(callTool, toolName, toolArguments)
+    );
   }
 
   const result = await handleGitWorktreeAction(action, payload);

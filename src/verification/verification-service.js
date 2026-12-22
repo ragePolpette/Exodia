@@ -3,7 +3,10 @@ import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
+import { runProcess } from "../process/run-process.js";
 import { scanWorkspace } from "../security/public-hygiene.js";
+import { createRunCancelledError } from "../agent-runtime/runtime-usage-ledger.js";
+import { resolveNodeToolCommand } from "./resolve-node-tool.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -111,7 +114,9 @@ function decorateResult(base, extras = {}) {
 }
 
 export class VerificationService {
-  constructor(config = {}) {
+  constructor(config = {}, { abortSignal = null, childRegistry = null } = {}) {
+    this.abortSignal = abortSignal;
+    this.childRegistry = childRegistry;
     this.config = {
       enabled: config.enabled ?? true,
       minConfidence: config.minConfidence ?? 0.75,
@@ -462,45 +467,45 @@ export class VerificationService {
         );
       }
 
-      try {
-        const resolvedCommandCwd = command.cwd
-          ? path.resolve(resolvedWorkspaceRoot, command.cwd)
-          : resolvedWorkspaceRoot;
+      const resolvedCommandCwd = command.cwd
+        ? path.resolve(resolvedWorkspaceRoot, command.cwd)
+        : resolvedWorkspaceRoot;
 
-        if (!isPathInside(resolvedWorkspaceRoot, resolvedCommandCwd)) {
-          return this.buildResult(
-            item,
-            "blocked",
-            `preflight command cwd escapes workspace root (${label})`,
-            payload
-          );
-        }
+      if (!isPathInside(resolvedWorkspaceRoot, resolvedCommandCwd)) {
+        return this.buildResult(
+          item,
+          "blocked",
+          `preflight command cwd escapes workspace root (${label})`,
+          payload
+        );
+      }
 
-        await execFileAsync(command.command, args, {
-          cwd: resolvedCommandCwd,
-          windowsHide: true,
-          timeout: positiveNumber(command.timeoutMs, this.config.preflightTimeoutMs),
-          maxBuffer: this.config.preflightMaxBufferBytes,
-          killSignal: "SIGKILL"
-        });
-      } catch (error) {
-        const exitCode = typeof error.code === "number" ? error.code : null;
-        if (exitCode !== null && allowedExitCodes.includes(exitCode)) {
-          continue;
-        }
+      const executable = resolveNodeToolCommand(command.command, args);
+      const outcome = await runProcess({
+        ...executable,
+        cwd: resolvedCommandCwd,
+        timeoutMs: positiveNumber(command.timeoutMs, this.config.preflightTimeoutMs),
+        maxOutputBytes: this.config.preflightMaxBufferBytes,
+        signal: this.abortSignal,
+        childRegistry: this.childRegistry
+      });
+      if (this.abortSignal?.aborted) {
+        throw createRunCancelledError({ phase: "preflight" });
+      }
 
-        if (error.killed || error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
-          return this.buildResult(
-            item,
-            "blocked",
-            error.killed && error.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
-              ? `preflight command timed out (${label})`
-              : `preflight command exceeded the output limit (${label})`,
-            payload
-          );
-        }
+      if (outcome.timedOut || outcome.outputLimitExceeded) {
+        return this.buildResult(
+          item,
+          "blocked",
+          outcome.timedOut
+            ? `preflight command timed out (${label})`
+            : `preflight command exceeded the output limit (${label})`,
+          payload
+        );
+      }
 
-        const output = [error.stdout, error.stderr]
+      if (outcome.exitCode === null || !allowedExitCodes.includes(outcome.exitCode)) {
+        const output = [outcome.stdout, outcome.stderr, outcome.spawnError?.message]
           .filter(Boolean)
           .join(" ")
           .trim()
@@ -509,9 +514,7 @@ export class VerificationService {
         return this.buildResult(
           item,
           "blocked",
-          output
-            ? `preflight command failed (${label}): ${output}`
-            : `preflight command failed (${label})`,
+          output ? `preflight command failed (${label}): ${output}` : `preflight command failed (${label})`,
           payload
         );
       }

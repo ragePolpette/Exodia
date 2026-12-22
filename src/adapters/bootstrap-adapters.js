@@ -15,13 +15,13 @@ function resolveMemoryStore(config) {
   return new FileMemoryStore(config.memory.filePath);
 }
 
-export function buildAdapters({ config, logger, runId = "" }) {
+export function buildAdapters({ config, logger, runId = "", abortSignal = null, childRegistry = null }) {
   const memoryStore = resolveMemoryStore(config);
   const ticketMemoryAdapter = new TicketMemoryAdapter(memoryStore);
   const needsMcpClient =
     Object.values(config.adapters).some((adapterConfig) => adapterConfig.kind === "mcp") ||
     Boolean(config.interaction?.enabled && config.interaction?.transports?.slack?.enabled);
-  const mcpClient = needsMcpClient ? createMcpClient(config.mcpBridge) : null;
+  const mcpClient = needsMcpClient ? createMcpClient({ ...config.mcpBridge, abortSignal }) : null;
   const definitions = {
     ...buildGenericAdapters({ config, mcpClient, logger, runId }),
     ...buildEnterpriseAdapters({ config, mcpClient, logger })
@@ -39,7 +39,9 @@ export function buildAdapters({ config, logger, runId = "" }) {
 
   const agentRuntime = buildAgentRuntime(config.agentRuntime, logger, {
     allowedCommandPrefixes: config.verification?.allowedCommandPrefixes,
-    fallbackWorkspaceRoot: config.execution?.workspaceRoot
+    fallbackWorkspaceRoot: config.execution?.workspaceRoot,
+    abortSignal,
+    childRegistry
   });
 
   logger?.debug("Adapters bootstrapped", kinds);

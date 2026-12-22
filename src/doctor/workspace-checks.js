@@ -76,7 +76,7 @@ export function checkExecutionPolicies(config = {}) {
     return [pass("policies", "dry run: nothing is written, pushed or opened")];
   }
 
-  const { execution = {}, verification = {}, adapters = {}, workflow = {}, interaction = {}, agentRuntime = {} } = config;
+  const { execution = {}, verification = {}, adapters = {}, workflow = {}, interaction = {}, agentRuntime = {}, followUp = {} } = config;
   const isEmpty = (value) => !Array.isArray(value) || value.length === 0;
   const pathPrefixes = Object.values(verification.allowedPathPrefixesByRepo ?? {});
   const needsResponders = interaction.enabled || (workflow.humanApprovalPolicy ?? "skip") !== "skip";
@@ -93,6 +93,8 @@ export function checkExecutionPolicies(config = {}) {
     isEmpty(execution.allowedRepositories) && "execution.allowedRepositories is empty, any repository is accepted",
     isEmpty(execution.allowedBaseBranches) && "execution.allowedBaseBranches is empty, any base branch is accepted",
     needsResponders && isEmpty(interaction.allowedResponders) && "interaction.allowedResponders is empty, no human answer will be accepted",
+    followUp.enabled && isEmpty(followUp.allowedReviewers) &&
+      "followUp.allowedReviewers is empty, review comments will be ignored (use the display names Bitbucket shows)",
     !agentRuntime.budget?.maxUsdPerRun && "agentRuntime.budget.maxUsdPerRun is 0, spending is not limited"
   ].filter(Boolean);
 

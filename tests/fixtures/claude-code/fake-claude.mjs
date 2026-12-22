@@ -1,5 +1,6 @@
 // Stand-in for the Claude Code CLI. It reads scenario.json from its own directory and logs every
 // call to calls.jsonl, so tests need neither a shell nor environment variables.
+import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -53,12 +54,18 @@ function main() {
   appendFileSync(callsFile, `${JSON.stringify({ phase, args, input, cwd: process.cwd(), env: process.env })}\n`);
 
   const response = scenario.responses?.[callIndex] ?? scenario.phases?.[phase] ?? {};
+  for (const [file, content] of Object.entries(response.writeFiles ?? {})) {
+    writeFileSync(file, content);
+  }
+  if (response.grandchildPidFile) {
+    // A test command started by the agent: in its own session, deaf to SIGTERM.
+    const script = "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);";
+    const child = spawn(process.execPath, ["-e", script], { detached: true, stdio: "ignore" });
+    writeFileSync(response.grandchildPidFile, `${child.pid}`);
+  }
   if (response.hangMs) {
     setTimeout(() => {}, response.hangMs);
     return;
-  }
-  for (const [file, content] of Object.entries(response.writeFiles ?? {})) {
-    writeFileSync(file, content);
   }
   if (response.stderr) {
     console.error(response.stderr);

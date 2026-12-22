@@ -64,7 +64,7 @@ export class TriageService {
         };
       }
 
-      if (["in_progress", "pr_opened", "implemented"].includes(existingRecord.last_outcome)) {
+      if (["in_progress", "pr_opened", "implemented", "merged", "declined"].includes(existingRecord.last_outcome)) {
         return {
           ...existingRecord,
           status_decision: "skipped_already_in_progress",

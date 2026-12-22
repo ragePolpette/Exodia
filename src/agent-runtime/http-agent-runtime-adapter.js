@@ -133,7 +133,7 @@ export function safeJsonParse(content) {
   }
 }
 
-export async function postJson({ url, headers, body, timeoutMs, provider = "", phase = "", model = "" }) {
+export async function postJson({ url, headers, body, timeoutMs, signal = null, provider = "", phase = "", model = "" }) {
   const controller = new AbortController();
   const timeoutHandle = setTimeout(() => controller.abort(), timeoutMs);
   const startedAt = new Date().toISOString();
@@ -143,7 +143,7 @@ export async function postJson({ url, headers, body, timeoutMs, provider = "", p
       method: "POST",
       headers,
       body: JSON.stringify(body),
-      signal: controller.signal
+      signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal
     });
     const text = await response.text();
 
@@ -262,6 +262,7 @@ export class HttpAgentRuntimeAdapter extends AgentRuntimeAdapter {
       headers: this.buildHeaders(),
       body: this.buildRequestBody(phase, input),
       timeoutMs: this.getTimeoutMs(),
+      signal: this.abortSignal,
       provider: this.provider,
       phase,
       model: this.model

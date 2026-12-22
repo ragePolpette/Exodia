@@ -21,6 +21,18 @@ All notable changes to this project are documented in this file.
 - Runtime usage (cost, tokens, turns, duration, denied tool calls) is recorded per call and reported by phase and ticket in the run summary, the final report, and the execution report.
 - `agentRuntime.budget.maxUsdPerRun`: when the limit is reached no new runtime call starts, and the remaining tickets end as `deferred_budget`. Deferred tickets are not stored in ticket memory and are evaluated again by the next run. A call that times out is counted at its cap, because the CLI reports no cost for it.
 - `doctor` command: checks node, git, the agent runtime (version, flags, sign-in), the target worktree, the real execution policies, and that each configured MCP server (stdio or HTTP) exposes the tools Exodia calls. It makes no paid call unless `--probe` is passed; `--json` prints a machine-readable result; the exit code is 1 on failure.
+- `cycle` command: one unattended cycle, for Task Scheduler or cron. It first works on the pull requests Exodia opened, then takes on new tickets, but only when no review work is left and fewer than `unattended.maxOpenPullRequests` pull requests are open. `unattended.maxTicketsPerCycle` limits the new tickets (default 1). Tickets are chosen before any paid analysis: settled tickets, tickets waiting for a person, and tickets that have just failed cost nothing. A failing ticket is retried after 30 minutes, then after twice as long each time, at most `unattended.maxAttemptsPerTicket` times.
+- Pull request follow-up: a new comment of an authorized reviewer (`followUp.allowedReviewers`, default `interaction.allowedResponders`) or a failed build starts one round of work on the branch of the pull request, with the same gates as a new ticket and a plain push. The comments are answered with the commit. After `followUp.maxRoundsPerPullRequest` rounds, or when no change was produced, the pull request is marked `needs_human`. A merge is stored in `llm-memory` as a lesson, a decline as a note. Exodia never merges, approves, or declines. `llm-bitbucket-mcp` reports only display names, so `allowedReviewers` must contain the names Bitbucket shows. Answers need `reply_to_pull_request_comment`, which that server disables by default.
+- `serve` command: repeats the cycle every `unattended.intervalMinutes` and offers a loopback HTTP interface (`GET /health`; with the key in `EXODIA_ADMIN_TOKEN`, `GET /admin/status`, `/admin/items`, `/admin/runs` and `POST /admin/pause`, `/admin/resume`, `/admin/cycle`, `/admin/shutdown`). Standard output carries one JSON event per line, without ticket text.
+- Orderly stop: `POST /admin/shutdown`, `SIGINT`, and `SIGTERM` end the running agent with every process it started, reset the ticket worktree, release the claim, the lock, and the port. A push or a pull request already being created is brought to its end. The ticket is reported as `interrupted` and taken up again later. `run`, `triage`, `execute`, and `schedule-run` handle the signals in the same way.
+- Recovery after a kill: the next run takes over the lock of a process that no longer exists, ends the agent processes it left behind, releases its claim, and moves its half-done changes to `git stash`. Changes in a worktree that Exodia did not mark as its own work are never touched.
+
+### Fixed
+
+- An audit that failed because of the runtime was remembered as `needs_review`, so the ticket was never tried again. It is now remembered as `runtime_error` and asks nobody for a clarification.
+- With `verification.enabled: false` a candidate waiting for human approval, or rejected, still reached execution.
+- A ticket blocked because its worktree was claimed by another run is no longer remembered as blocked.
+- `npm` and `npx` preflight commands start on Windows, where they are `.cmd` files that node cannot run without a shell.
 
 ### Removed
 
@@ -30,6 +42,8 @@ All notable changes to this project are documented in this file.
 
 ### Security
 
+- Review comments and build logs are untrusted input: they reach the agents only inside the delimited payload. Comments of people who are not on the list are ignored.
+- The admin interface binds to loopback only, checks the `Host` header, compares the key in constant time, and is off without a key. The key is removed from the environment before any test command of the target repository runs.
 - Recalled memories are untrusted input: they reach the models only inside the delimited payload, never in the system prompt.
 - A refused memory write is logged by its code only (for example `secret_rejected`).
 - Run recording writes only to an explicit `targetId` that `llm-sql-db-mcp` declares as non-production.

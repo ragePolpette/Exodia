@@ -1,6 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
-import { buildRuntimeProcessEnv, terminateProcessTree } from "../agent-runtime/runtime-process-policy.js";
+import { buildRuntimeProcessEnv } from "../agent-runtime/runtime-process-policy.js";
+import { createRunCancelledError } from "../agent-runtime/runtime-usage-ledger.js";
+import { terminateProcessTree } from "../process/process-tree.js";
 import { normalizeServerAlias } from "./server-registry.js";
 
 export const defaultRetryableActions = Object.freeze([
@@ -9,6 +11,10 @@ export const defaultRetryableActions = Object.freeze([
   "listTicketComments",
   "listThreadReplies",
   "findOpenPullRequest",
+  "getPullRequest",
+  "listPullRequestComments",
+  "listPullRequestStatuses",
+  "getPullRequestFailureOutput",
   "recall",
   "digest",
   "forFiles",
@@ -119,8 +125,10 @@ class ExternalCommandMcpClient {
     retryableActions = defaultRetryableActions,
     envPassthrough = [],
     env = {},
-    processEnv = process.env
+    processEnv = process.env,
+    abortSignal = null
   } = {}) {
+    this.abortSignal = abortSignal;
     this.command = command;
     this.args = args;
     this.allowedActionsByServer = allowedActionsByServer;
@@ -148,6 +156,9 @@ class ExternalCommandMcpClient {
     }
 
     this.assertAllowed(request.server, request.action);
+    if (this.isRetryable(request.action) && this.abortSignal?.aborted) {
+      throw createRunCancelledError();
+    }
 
     let lastError = null;
     const maxRetries = this.isRetryable(request.action) ? this.retries : 0;
@@ -167,17 +178,32 @@ class ExternalCommandMcpClient {
     throw lastError;
   }
 
+  /** When Exodia stops, reads are cut short; a write (push, pull request, release) always finishes. */
   async executeRequest(request) {
+    const abortSignal = this.isRetryable(request.action) ? this.abortSignal : null;
     return new Promise((resolve, reject) => {
       const child = spawn(this.command, this.args, {
         env: this.env,
+        // Outside the terminal's process group, so that Ctrl+C does not cut a write in half.
+        detached: process.platform !== "win32" && !this.isRetryable(request.action),
         windowsHide: true,
         stdio: ["pipe", "pipe", "pipe"]
       });
 
       let stdout = "";
       let stderr = "";
+      const stop = () => {
+        clearTimeout(timeoutHandle);
+        terminateProcessTree(child);
+        reject(createRunCancelledError());
+      };
+      const settle = () => {
+        clearTimeout(timeoutHandle);
+        abortSignal?.removeEventListener("abort", stop);
+      };
+      abortSignal?.addEventListener("abort", stop, { once: true });
       const timeoutHandle = setTimeout(() => {
+        settle();
         terminateProcessTree(child);
         reject(
           createClientError(
@@ -194,11 +220,11 @@ class ExternalCommandMcpClient {
         stderr += chunk.toString();
       });
       child.on("error", (error) => {
-        clearTimeout(timeoutHandle);
+        settle();
         reject(createClientError("MCP_BRIDGE_FAILED", error.message, error));
       });
       child.on("close", (code) => {
-        clearTimeout(timeoutHandle);
+        settle();
         if (code !== 0) {
           const bridgeError = parseBridgeError(stderr);
           reject(

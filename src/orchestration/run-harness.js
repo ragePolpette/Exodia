@@ -1,24 +1,19 @@
-import { randomUUID } from "node:crypto";
-import { buildAdapters } from "../adapters/bootstrap-adapters.js";
-import { ExecutionAgent } from "../agents/execution-agent.js";
 import { TriageAgent } from "../agents/triage-agent.js";
 import { VerificationAgent } from "../agents/verification-agent.js";
 import { loadConfig } from "../config/load-config.js";
-import { assertMode } from "../contracts/harness-contracts.js";
+import { assertMode, isDeferredStatus } from "../contracts/harness-contracts.js";
 import { renderExecutionReport } from "../execution/render-execution-report.js";
 import { resolveApprovalDecision } from "../interaction/interaction-contracts.js";
-import { InteractionService } from "../interaction/interaction-service.js";
-import { InteractionStore } from "../interaction/interaction-store.js";
-import { createLogger } from "../logging/logger.js";
-import { resolveRunLogPaths, RunLogStore } from "../logging/run-log-store.js";
-import { AnalysisArtifactStore } from "../agent-runtime/analysis-artifact-store.js";
-import { ImplementationArtifactStore } from "../agent-runtime/implementation-artifact-store.js";
-import { FileMemoryStore } from "../memory/file-memory-store.js";
 import { renderFinalReport } from "../reporting/render-final-report.js";
 import { redactText } from "../security/redaction.js";
 import { TicketMapper } from "../targeting/ticket-mapper.js";
 import { renderTriageReport } from "../triage/render-triage-report.js";
-import { TicketWorkflowStore } from "./ticket-workflow-store.js";
+import {
+  createRunContext,
+  createRunServices,
+  recoverInterruptedRun,
+  resolveExecutionTrustLevel
+} from "./run-context.js";
 
 function countBy(items, field) {
   return items.reduce((accumulator, item) => {
@@ -183,28 +178,39 @@ async function applyCandidateApprovalGate({
   };
 }
 
+export function logDeprecations(config, logger) {
+  for (const notice of config.deprecations ?? []) {
+    logger.warn(notice);
+  }
+}
+
+/**
+ * One triage and execution run. A caller that already owns a run (the unattended cycle) passes its
+ * `context` and `services`; `selectTickets` then decides which of the loaded tickets are taken on.
+ */
 export async function runHarness({
   configPath = "./config/harness.config.example.json",
   modeOverride,
   dryRunOverride,
-  executionEnabledOverride
+  executionEnabledOverride,
+  abortSignal = null,
+  context: givenContext,
+  services: givenServices,
+  selectTickets
 } = {}) {
-  const config = await loadConfig(configPath);
-  const localRunId = `exodia-${randomUUID()}`;
-  const runStartedAt = new Date().toISOString();
-  const logPaths = resolveRunLogPaths(config.logging, localRunId, runStartedAt);
-  const runLogStore = new RunLogStore(logPaths);
-  const mode = modeOverride ?? config.mode;
-  const executionDryRun = dryRunOverride ?? config.execution.dryRun ?? config.dryRun;
-  const dryRun = executionDryRun;
-  const executionEnabled = executionEnabledOverride ?? config.execution.enabled;
-  const logger = createLogger({
-    level: config.logging?.level ?? "info",
-    includeTimestamp: config.logging?.includeTimestamp ?? false,
-    redaction: config.security?.redaction,
-    runId: localRunId,
-    sink: runLogStore
-  });
+  const context =
+    givenContext ??
+    createRunContext({
+      config: await loadConfig(configPath),
+      modeOverride,
+      dryRunOverride,
+      executionEnabledOverride,
+      abortSignal
+    });
+  const { config, mode, dryRun, executionEnabled, logger, logPaths, runLogStore } = context;
+  const localRunId = context.runId;
+  const runStartedAt = context.startedAt;
+  const executionDryRun = dryRun;
   const auditTrail = [];
   auditTrail.push(createAuditEntry("run", "harness run started", { mode, dryRun }));
   const progress = { workflowStore: null, agentRuntime: null, ticketCount: 0 };
@@ -212,22 +218,21 @@ export async function runHarness({
   try {
     assertMode(mode);
     logger.info("Harness run started", { mode, dryRun, configPath: config.configPath });
-    for (const notice of config.deprecations ?? []) {
-      logger.warn(notice);
+    if (!givenServices) {
+      logDeprecations(config, logger);
     }
-    const { adapters, agentRuntime, ticketMemoryAdapter, kinds, mcpClient } = buildAdapters({
-      config,
-      logger,
-      runId: localRunId
-    });
+    const services = givenServices ?? createRunServices(context);
+    const {
+      adapters,
+      agentRuntime,
+      ticketMemoryAdapter,
+      kinds,
+      analysisArtifactStore,
+      workflowStore,
+      interactionService,
+      executionAgent
+    } = services;
     progress.agentRuntime = agentRuntime;
-    const analysisArtifactStore = new AnalysisArtifactStore(new FileMemoryStore(config.agentRuntime.artifactFile));
-    const implementationArtifactStore = new ImplementationArtifactStore(
-      new FileMemoryStore(config.agentRuntime.implementationArtifactFile)
-    );
-    const workflowStore = config.workflow?.enabled
-      ? new TicketWorkflowStore(new FileMemoryStore(config.workflow.stateFile))
-      : null;
     progress.workflowStore = workflowStore;
     const {
       jira: jiraAdapter,
@@ -235,19 +240,6 @@ export async function runHarness({
       llmSqlDb: sqlDbAdapter,
       bitbucket: bitbucketAdapter
     } = adapters;
-    const interactionService = config.interaction?.enabled
-      ? new InteractionService({
-          config: config.interaction,
-          store: new InteractionStore(config.interaction.storeFile),
-          jiraAdapter,
-          semanticMemoryAdapter,
-          ticketMemoryAdapter,
-          mcpClient,
-          logger,
-          securityConfig: config.security,
-          targeting: config.targeting
-        })
-      : null;
     auditTrail.push(createAuditEntry("bootstrap", "adapters bootstrapped", kinds));
     logger.info("Adapter modes selected", kinds);
 
@@ -272,27 +264,6 @@ export async function runHarness({
       logger,
       runtimePromptConfig: config
     });
-    const executionAgent = new ExecutionAgent({
-      bitbucketAdapter,
-      jiraAdapter,
-      ticketMemoryAdapter,
-      semanticMemoryAdapter,
-      sqlDbAdapter,
-      executionConfig: {
-        ...config.execution,
-        enabled: executionEnabled,
-        dryRun: executionDryRun
-      },
-      verificationConfig: config.verification,
-      interactionService,
-      agentRuntime,
-      analysisArtifactStore,
-      implementationArtifactStore,
-      logger,
-      securityConfig: config.security,
-      runtimePromptConfig: config
-    });
-
     const promptContexts = await Promise.all([
       triageAgent.preparePromptContext(),
       verificationAgent.preparePromptContext(),
@@ -312,12 +283,26 @@ export async function runHarness({
       missingTarget: promptContext.missingTarget
     });
 
+    if (!givenServices) {
+      await recoverInterruptedRun(context, services);
+    }
+
     const memoryBefore = await ticketMemoryAdapter.listRecords();
     const loadedTickets = await jiraAdapter.listOpenTickets();
     const interactionPreparation = interactionService
       ? await interactionService.prepareTickets(loadedTickets)
       : { tickets: loadedTickets, pending: [], resolved: [] };
-    const tickets = interactionPreparation.tickets;
+    const tickets = selectTickets
+      ? await selectTickets({
+          tickets: interactionPreparation.tickets,
+          records: memoryBefore,
+          workflowRecords: (await workflowStore?.list()) ?? []
+        })
+      : interactionPreparation.tickets;
+    if (selectTickets && tickets.length === 0) {
+      logger.info("No ticket to take on", { loaded: loadedTickets.length });
+      return { idle: true, runId: localRunId, mode, dryRun, ticketCount: 0, triage: [], verification: [], execution: [] };
+    }
     progress.ticketCount = tickets.length;
     await workflowStore?.ensureTickets(tickets);
     auditTrail.push(createAuditEntry("input", "tickets loaded", { count: tickets.length }));
@@ -331,7 +316,7 @@ export async function runHarness({
     }
     logger.debug("Tickets loaded", { count: tickets.length });
     const triage = await triageAgent.run(tickets);
-    for (const decision of triage.filter((item) => item.status_decision !== "deferred_budget")) {
+    for (const decision of triage.filter((item) => !isDeferredStatus(item.status_decision))) {
       await workflowStore?.recordCandidate(decision);
     }
     auditTrail.push(
@@ -372,7 +357,7 @@ export async function runHarness({
     );
     const verification =
       mode === "triage-and-execution" ? await verificationAgent.run(approvalGate.approvedItems) : [];
-    for (const result of verification.filter((item) => item.status !== "deferred_budget")) {
+    for (const result of verification.filter((item) => !isDeferredStatus(item.status))) {
       await workflowStore?.markPhase(
         result.ticketKey,
         "analysis",
@@ -386,7 +371,7 @@ export async function runHarness({
     }
     const approvedItemsByTicket = new Map(approvalGate.approvedItems.map((item) => [item.ticket.key, item]));
     const reviewMemoryRecords = verification
-      .filter((result) => !["approved", "deferred_budget"].includes(result.status))
+      .filter((result) => result.status !== "approved" && !isDeferredStatus(result.status))
       .map((result) => {
         const item = approvedItemsByTicket.get(result.ticketKey);
         const decision = result.refinedDecision ?? item?.decision ?? {};
@@ -402,7 +387,7 @@ export async function runHarness({
           implementation_hint: decision.implementation_hint ?? "",
           branch_name: "",
           pr_url: "",
-          last_outcome: result.status,
+          last_outcome: result.runtimeFailure ? "runtime_error" : result.status,
           recheck_conditions: decision.recheck_conditions ?? []
         };
       });
@@ -429,11 +414,11 @@ export async function runHarness({
               decision: verificationByTicket.get(item.ticket.key)?.refinedDecision ?? item.decision,
               verification: verificationByTicket.get(item.ticket.key) ?? null
             }))
-        : candidateItems;
+        : approvalGate.approvedItems;
 
     const execution =
       mode === "triage-and-execution" ? await executionAgent.run(executionCandidates) : [];
-    for (const result of execution.filter((item) => item.status !== "deferred_budget")) {
+    for (const result of execution.filter((item) => !isDeferredStatus(item.status) && item.reasonCode !== "worktree_claimed")) {
       await workflowStore?.markPhase(
         result.ticketKey,
         result.status === "pr_opened" ? "implementationCheck" : "implementation",
@@ -479,13 +464,7 @@ export async function runHarness({
     const triageCounts = countBy(triage, "status_decision");
     const verificationCounts = countBy(verification, "status");
     const executionCounts = countBy(execution, "status");
-    const executionTrustLevel =
-      config.execution.trustLevel ||
-      (kinds.bitbucket === "mcp"
-        ? executionEnabled && !executionDryRun
-          ? "mcp-write"
-          : "mcp-readonly"
-        : "mock");
+    const executionTrustLevel = resolveExecutionTrustLevel(config, { dryRun, executionEnabled });
     const resumeStats = {
       memoryRecordsBefore: memoryBefore.length,
       memoryRecordsAfter: memoryAfter.length,

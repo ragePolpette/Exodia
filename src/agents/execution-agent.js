@@ -6,7 +6,8 @@ import { buildExecutionInsight } from "../memory/semantic-insights.js";
 import { buildWorktreeKey, WorktreeClaims } from "../memory/worktree-claim.js";
 import { VerificationService } from "../verification/verification-service.js";
 import { AgentPromptContextBuilder } from "../agent-runtime/agent-prompt-context.js";
-import { isRunBudgetExhaustedError } from "../agent-runtime/runtime-usage-ledger.js";
+import { isDeferredStatus } from "../contracts/harness-contracts.js";
+import { createRunCancelledError, deferredStatusOf, isRunStoppedError } from "../agent-runtime/runtime-usage-ledger.js";
 import { inferChangeType } from "../adapters/bitbucket-adapter.js";
 import { redactText } from "../security/redaction.js";
 
@@ -60,13 +61,19 @@ export class ExecutionAgent {
     implementationArtifactStore,
     logger,
     securityConfig,
-    runtimePromptConfig
+    runtimePromptConfig,
+    abortSignal = null,
+    childRegistry = null
   }) {
     this.bitbucketAdapter = bitbucketAdapter;
     this.jiraAdapter = jiraAdapter;
     this.ticketMemoryAdapter = ticketMemoryAdapter;
     this.semanticMemoryAdapter = semanticMemoryAdapter;
-    this.worktreeClaims = new WorktreeClaims({ semanticMemoryAdapter, logger });
+    this.worktreeClaims = new WorktreeClaims({
+      semanticMemoryAdapter,
+      logger,
+      journalFile: runtimePromptConfig?.unattended?.activeWorkFile
+    });
     this.sqlDbAdapter = sqlDbAdapter;
     this.executionConfig = executionConfig;
     this.interactionService = interactionService;
@@ -76,8 +83,9 @@ export class ExecutionAgent {
     this.logger = logger;
     this.securityConfig = securityConfig;
     this.promptContextBuilder = new AgentPromptContextBuilder(runtimePromptConfig ?? {});
+    this.abortSignal = abortSignal;
     this.service = new ExecutionService();
-    this.verificationService = new VerificationService(verificationConfig);
+    this.verificationService = new VerificationService(verificationConfig, { abortSignal, childRegistry });
   }
 
   async preparePromptContext() {
@@ -250,6 +258,7 @@ export class ExecutionAgent {
     payload,
     analysisArtifact,
     diagnostics,
+    reviewFeedback,
     implementation,
     attemptNumber,
     attempts
@@ -275,6 +284,7 @@ export class ExecutionAgent {
         analysisProposal: analysisArtifact,
         verificationPlan: analysisArtifact?.verificationPlan ?? implementation?.verificationPlan ?? null,
         diagnostics,
+        ...(reviewFeedback ? { reviewFeedback } : {}),
         executionMode,
         workspaceRoot: this.resolveWorkspaceRoot(),
         payload,
@@ -283,7 +293,7 @@ export class ExecutionAgent {
         previousAttempts: attempts
       });
     } catch (error) {
-      if (isRunBudgetExhaustedError(error)) {
+      if (isRunStoppedError(error)) {
         throw error;
       }
 
@@ -297,7 +307,9 @@ export class ExecutionAgent {
         issues: [error.message],
         verificationResults: implementation?.verificationResults ?? [],
         followUp: ["Review the implementation manually or retry the run."],
-        questions: []
+        questions: [],
+        failureKind: "runtime_verification_failed",
+        runtimeDiagnostics: error.diagnostics ?? { code: error.code ?? "" }
       };
     }
   }
@@ -310,7 +322,8 @@ export class ExecutionAgent {
     executionMode,
     payload,
     analysisArtifact,
-    diagnostics
+    diagnostics,
+    reviewFeedback = null
   }) {
     if (!this.agentRuntime?.isPhaseEnabled("implementation")) {
       return {
@@ -347,6 +360,7 @@ export class ExecutionAgent {
         analysisProposal: analysisArtifact,
         verificationPlan: analysisArtifact?.verificationPlan ?? null,
         diagnostics,
+        ...(reviewFeedback ? { reviewFeedback } : {}),
         executionMode,
         workspaceRoot: this.resolveWorkspaceRoot(),
         payload: currentPayload,
@@ -392,6 +406,7 @@ export class ExecutionAgent {
           payload: currentPayload,
           analysisArtifact,
           diagnostics,
+          reviewFeedback,
           implementation,
           attemptNumber,
           attempts
@@ -442,8 +457,9 @@ export class ExecutionAgent {
           ]),
           failureKind:
             implementationVerification.status === "failed"
-              ? "implementation_verification_failed"
-              : implementation.failureKind
+              ? (implementationVerification.failureKind ?? "implementation_verification_failed")
+              : implementation.failureKind,
+          runtimeDiagnostics: implementationVerification.runtimeDiagnostics ?? implementation.runtimeDiagnostics
         };
         break;
       }
@@ -589,22 +605,33 @@ export class ExecutionAgent {
     }
   }
 
-  async run(items) {
+  async buildPrompts() {
     const basePrompt = await loadPrompt("execution-agent.md");
-    const implementationPrompt = await this.promptContextBuilder.buildPrompt(basePrompt, {
-      phase: "implementation",
-      agentRole: "implementation-agent"
-    });
-    const implementationVerificationPrompt = await this.promptContextBuilder.buildPrompt(basePrompt, {
-      phase: "implementation_verification",
-      agentRole: "implementation-verifier"
-    });
+    return {
+      implementationPrompt: await this.promptContextBuilder.buildPrompt(basePrompt, {
+        phase: "implementation",
+        agentRole: "implementation-agent"
+      }),
+      implementationVerificationPrompt: await this.promptContextBuilder.buildPrompt(basePrompt, {
+        phase: "implementation_verification",
+        agentRole: "implementation-verifier"
+      })
+    };
+  }
+
+  /** Checks every execution policy and returns the mode they allow. */
+  async resolvePolicy() {
     await this.bitbucketAdapter.assertNoMergePolicy();
-    const policy = this.service.resolveMode({
+    return this.service.resolveMode({
       executionConfig: this.executionConfig,
       bitbucketKind: this.bitbucketAdapter.kind,
       bitbucketAdapter: this.bitbucketAdapter
     });
+  }
+
+  async run(items) {
+    const prompts = await this.buildPrompts();
+    const policy = await this.resolvePolicy();
     const executionMode = policy.mode;
     const analysisByTicket = await this.loadAnalysisArtifacts();
 
@@ -624,16 +651,14 @@ export class ExecutionAgent {
     for (const item of items) {
       const executionResult = await this.executeItemSafely(
         item,
-        {
-          implementationPrompt,
-          implementationVerificationPrompt
-        },
+        prompts,
         executionMode,
         analysisByTicket
       );
       const result = { ...executionResult, memoryUsed: item.decision.memory_used ?? [] };
       results.push(result);
-      if (result.status === "deferred_budget") {
+      if (isDeferredStatus(result.status) || result.reasonCode === "worktree_claimed") {
+        // Nothing was tried: a remembered outcome would keep the next run away from the ticket.
         continue;
       }
 
@@ -702,8 +727,8 @@ export class ExecutionAgent {
         productTarget: item.decision?.product_target ?? item.ticket.productTarget ?? "unknown",
         repoTarget: item.decision?.repo_target ?? item.ticket.repoTarget ?? "UNKNOWN"
       };
-      if (isRunBudgetExhaustedError(error)) {
-        return this.deferItem(scopedTicket, state, executionMode, error.message);
+      if (isRunStoppedError(error)) {
+        return this.deferItem(scopedTicket, state, executionMode, error);
       }
 
       this.logger?.error?.("Execution item failed with an unexpected error", {
@@ -721,14 +746,23 @@ export class ExecutionAgent {
     }
   }
 
-  async deferItem(scopedTicket, state, executionMode, budgetReason) {
-    const reason = `deferred to the next run: ${budgetReason}`;
+  async deferItem(scopedTicket, state, executionMode, error) {
+    const status = deferredStatusOf(error);
+    const reason = `deferred to the next run: ${error.message}`;
     return state.branchName
-      ? this.finishWithoutPullRequest(scopedTicket, state, executionMode, "deferred_budget", reason)
-      : this.service.buildPlannedResult(scopedTicket, "deferred_budget", reason);
+      ? this.finishWithoutPullRequest(scopedTicket, state, executionMode, status, reason)
+      : this.service.buildPlannedResult(scopedTicket, status, reason);
+  }
+
+  /** Checked before new work and before the commit; from the commit on, the work is brought to its end. */
+  assertNotStopping() {
+    if (this.abortSignal?.aborted) {
+      throw createRunCancelledError();
+    }
   }
 
   async executeItem(item, prompts, executionMode, analysisByTicket, state = {}) {
+    this.assertNotStopping();
     const { ticket, decision } = item;
     const scopedTicket = {
       ...ticket,
@@ -777,10 +811,13 @@ export class ExecutionAgent {
         buildWorktreeKey({
           workspaceRoot: this.resolveWorkspaceRoot(),
           repoTarget: scopedTicket.repoTarget
-        })
+        }),
+        { branchName: this.bitbucketAdapter.planBranch(scopedTicket), ticketKey: scopedTicket.key }
       );
       if (!state.worktreeClaim.acquired) {
-        return this.service.buildPlannedResult(scopedTicket, "blocked", state.worktreeClaim.reason);
+        return this.service.buildPlannedResult(scopedTicket, "blocked", state.worktreeClaim.reason, {
+          reasonCode: "worktree_claimed"
+        });
       }
     }
 
@@ -965,6 +1002,7 @@ export class ExecutionAgent {
       };
     }
 
+    this.assertNotStopping();
     const commitResult = await this.bitbucketAdapter.createCommit(
       scopedTicket,
       payload.branchName,

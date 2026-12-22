@@ -6,13 +6,16 @@ import {
   normalizeImplementationVerificationResult,
   normalizeImplementationResult
 } from "./agent-runtime-contracts.js";
+import { waitForTerminations } from "../process/process-tree.js";
 import { buildImplementationFailureFromError } from "./runtime-diagnostics.js";
-import { RuntimeUsageLedger, isRunBudgetExhaustedError } from "./runtime-usage-ledger.js";
+import { RuntimeUsageLedger, createRunCancelledError, isRunStoppedError } from "./runtime-usage-ledger.js";
 
 export class AgentRuntimeAdapter {
-  constructor(config = {}, { logger, usageLedger } = {}) {
+  constructor(config = {}, { logger, usageLedger, abortSignal = null, childRegistry = null } = {}) {
     this.config = normalizeAgentRuntimeConfig(config);
     this.logger = logger;
+    this.abortSignal = abortSignal;
+    this.childRegistry = childRegistry;
     this.usageLedger = usageLedger ?? new RuntimeUsageLedger(this.config.budget);
     this.kind = this.config.provider;
     this.provider = this.config.provider;
@@ -45,7 +48,11 @@ export class AgentRuntimeAdapter {
     };
   }
 
+  /** No new call starts once the budget is spent or Exodia is stopping. */
   assertRunBudget(phase = "") {
+    if (this.abortSignal?.aborted) {
+      throw createRunCancelledError(this.getMetadata(phase));
+    }
     this.usageLedger.assertBudget(this.getMetadata(phase));
   }
 
@@ -81,7 +88,17 @@ export class AgentRuntimeAdapter {
     try {
       rawResult = await this.invoke(phase, input);
     } catch (error) {
-      if (phase !== "implementation" || isRunBudgetExhaustedError(error)) {
+      if (this.abortSignal?.aborted) {
+        // The caller resets the worktree next: nothing may still be writing to it.
+        await waitForTerminations();
+        throw createRunCancelledError(this.getMetadata(phase));
+      }
+      if (isRunStoppedError(error)) {
+        throw error;
+      }
+
+      this.usageLedger.recordError({ phase, ticketKey: input?.ticket?.key ?? "", code: error?.code });
+      if (phase !== "implementation") {
         throw error;
       }
 

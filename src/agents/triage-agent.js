@@ -6,7 +6,8 @@ import { extractPathHints } from "../targeting/path-hints.js";
 import { TriageService } from "../triage/triage-service.js";
 import { buildInteractionMarkers } from "../interaction/interaction-contracts.js";
 import { AgentPromptContextBuilder } from "../agent-runtime/agent-prompt-context.js";
-import { isRunBudgetExhaustedError } from "../agent-runtime/runtime-usage-ledger.js";
+import { isDeferredStatus } from "../contracts/harness-contracts.js";
+import { deferredStatusOf, isRunStoppedError } from "../agent-runtime/runtime-usage-ledger.js";
 import {
   buildTargetPolicy,
   capAgentConfidence,
@@ -231,8 +232,8 @@ export class TriageAgent {
 
       return analysis;
     } catch (error) {
-      if (isRunBudgetExhaustedError(error)) {
-        return { deferredBudget: error.message };
+      if (isRunStoppedError(error)) {
+        return { deferredBy: error };
       }
 
       this.logger?.warn("Agent runtime analysis failed", {
@@ -249,15 +250,15 @@ export class TriageAgent {
     }
   }
 
-  buildDeferredDecision(ticket, mapping, reason) {
+  buildDeferredDecision(ticket, mapping, error) {
     return {
       ticket_key: ticket.key,
       project_key: ticket.projectKey,
       product_target: mapping.productTarget ?? "unknown",
       repo_target: mapping.repoTarget ?? "UNKNOWN",
-      status_decision: "deferred_budget",
+      status_decision: deferredStatusOf(error),
       confidence: mapping.confidence ?? 0,
-      short_reason: `deferred to the next run: ${reason}`,
+      short_reason: `deferred to the next run: ${error.message}`,
       implementation_hint: "",
       branch_name: "",
       pr_url: "",
@@ -433,8 +434,8 @@ export class TriageAgent {
         memoryByTicket.get(ticket.key),
         prompt
       );
-      if (analysis?.deferredBudget) {
-        decisions.push(this.buildDeferredDecision(ticket, baselineMapping, analysis.deferredBudget));
+      if (analysis?.deferredBy) {
+        decisions.push(this.buildDeferredDecision(ticket, baselineMapping, analysis.deferredBy));
         continue;
       }
 
@@ -501,7 +502,7 @@ export class TriageAgent {
 
     // Deferred tickets were not judged: remembering them would change how the next run treats them.
     await this.ticketMemoryAdapter.upsertRecords(
-      decisions.filter((decision) => decision.status_decision !== "deferred_budget")
+      decisions.filter((decision) => !isDeferredStatus(decision.status_decision))
     );
 
     return decisions;

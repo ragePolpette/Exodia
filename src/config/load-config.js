@@ -8,6 +8,8 @@ import {
 import { normalizeSchedulingConfig } from "../scheduling/scheduling-service.js";
 import { normalizeAgentRuntimeConfig } from "../agent-runtime/agent-runtime-contracts.js";
 import { normalizeMemoryMcpConfig, normalizeSqlDbMcpConfig } from "./adapter-config.js";
+import { normalizeFollowUpConfig, normalizeUnattendedConfig } from "./unattended-config.js";
+import { defaultRetryableActions } from "../mcp/create-mcp-client.js";
 
 const defaultConfig = {
   mode: "triage-and-execution",
@@ -112,6 +114,24 @@ const defaultConfig = {
           },
           openPullRequest: {
             action: "openPullRequest"
+          },
+          getPullRequest: {
+            action: "getPullRequest"
+          },
+          listPullRequestComments: {
+            action: "listPullRequestComments"
+          },
+          listPullRequestStatuses: {
+            action: "listPullRequestStatuses"
+          },
+          getPullRequestFailureOutput: {
+            action: "getPullRequestFailureOutput"
+          },
+          replyToPullRequestComment: {
+            action: "replyToPullRequestComment"
+          },
+          checkoutPullRequestBranch: {
+            action: "checkoutPullRequestBranch"
           }
         }
       }
@@ -250,17 +270,7 @@ const defaultConfig = {
     timeoutMs: 30000,
     retries: 0,
     retryDelayMs: 250,
-    retryableActions: [
-      "searchTicketsByJql",
-      "searchTicketsByFilter",
-      "listTicketComments",
-      "listThreadReplies",
-      "findOpenPullRequest",
-      "recall",
-      "digest",
-      "forFiles",
-      "runDiagnosticQuery"
-    ],
+    retryableActions: [...defaultRetryableActions],
     envPassthrough: [],
     env: {}
   },
@@ -516,6 +526,8 @@ export async function loadConfig(configPath) {
       ...merged.execution,
       workspaceRoot: resolveConfigRelativePath(configDirectory, merged.execution.workspaceRoot)
     },
+    followUp: normalizeFollowUpConfig(parsed.followUp, normalizedInteractionConfig),
+    unattended: normalizeUnattendedConfig(parsed.unattended, { configDirectory }),
     configPath: resolvedPath,
     deprecations: collectDeprecations(parsed.adapters),
     adapters: {

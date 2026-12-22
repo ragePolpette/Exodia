@@ -1,7 +1,7 @@
 import { loadPrompt } from "../prompts/load-prompt.js";
 import { VerificationService } from "../verification/verification-service.js";
 import { AgentPromptContextBuilder } from "../agent-runtime/agent-prompt-context.js";
-import { isRunBudgetExhaustedError } from "../agent-runtime/runtime-usage-ledger.js";
+import { deferredStatusOf, isRunStoppedError } from "../agent-runtime/runtime-usage-ledger.js";
 import { inferChangeType } from "../adapters/bitbucket-adapter.js";
 import { buildTargetPolicy, capAgentConfidence, collectTargetViolations } from "../targeting/target-policy.js";
 
@@ -272,8 +272,8 @@ export class VerificationAgent {
 
       return analysis;
     } catch (error) {
-      if (isRunBudgetExhaustedError(error)) {
-        return { deferredBudget: error.message };
+      if (isRunStoppedError(error)) {
+        return { deferredBy: error };
       }
 
       this.logger?.warn("Code analysis failed; using candidate analysis", {
@@ -318,8 +318,8 @@ export class VerificationAgent {
           refinementIteration: refinementIterations
         });
       } catch (error) {
-        if (isRunBudgetExhaustedError(error)) {
-          return { deferredBudget: error.message };
+        if (isRunStoppedError(error)) {
+          return { deferredBy: error };
         }
 
         this.logger?.warn("Audit runtime failed; ticket requires review", {
@@ -332,6 +332,7 @@ export class VerificationAgent {
           provider: this.agentRuntime.provider,
           model: this.agentRuntime.model,
           verdict: "needs_refinement",
+          runtimeFailure: error.code || "AGENT_RUNTIME_FAILED",
           summary: `audit runtime failed: ${error.message}`,
           confidence: 0,
           issues: [error.message],
@@ -353,8 +354,8 @@ export class VerificationAgent {
       try {
         refinedAnalysis = await this.refineAnalysis(item, currentAnalysis, currentAudit, prompts.analysis);
       } catch (error) {
-        if (isRunBudgetExhaustedError(error)) {
-          return { deferredBudget: error.message };
+        if (isRunStoppedError(error)) {
+          return { deferredBy: error };
         }
 
         this.logger?.warn("Analysis refinement failed; ticket requires review", {
@@ -362,6 +363,7 @@ export class VerificationAgent {
           provider: this.agentRuntime.provider,
           error: error.message
         });
+        currentAudit = { ...currentAudit, runtimeFailure: error.code || "AGENT_RUNTIME_FAILED" };
         break;
       }
       if (!refinedAnalysis) {
@@ -381,8 +383,8 @@ export class VerificationAgent {
     };
   }
 
-  buildDeferredResult(item, reason) {
-    return this.service.buildResult(item, "deferred_budget", `deferred to the next run: ${reason}`);
+  buildDeferredResult(item, error) {
+    return this.service.buildResult(item, deferredStatusOf(error), `deferred to the next run: ${error.message}`);
   }
 
   async run(items) {
@@ -408,8 +410,8 @@ export class VerificationAgent {
     for (const item of items) {
       const baseAnalysis = analysisByTicket.get(item.ticket.key) ?? this.buildFallbackAnalysis(item);
       const codeAnalysis = await this.runCodeAnalysis(item, baseAnalysis, prompts.analysis);
-      if (codeAnalysis.deferredBudget) {
-        results.push(this.buildDeferredResult(item, codeAnalysis.deferredBudget));
+      if (codeAnalysis.deferredBy) {
+        results.push(this.buildDeferredResult(item, codeAnalysis.deferredBy));
         continue;
       }
 
@@ -433,8 +435,8 @@ export class VerificationAgent {
         payload,
         prompts
       );
-      if (auditLoop.deferredBudget) {
-        results.push(this.buildDeferredResult(item, auditLoop.deferredBudget));
+      if (auditLoop.deferredBy) {
+        results.push(this.buildDeferredResult(item, auditLoop.deferredBy));
         continue;
       }
 
@@ -463,6 +465,12 @@ export class VerificationAgent {
           analysisArtifact: refinedAnalysis
         }
       );
+
+      if (auditLoop.audit?.runtimeFailure) {
+        // Nobody judged the plan: the next run tries again, and there is nothing to ask a person.
+        results.push({ ...result, runtimeFailure: auditLoop.audit.runtimeFailure });
+        continue;
+      }
 
       this.logger?.debug("Verification evaluated ticket", {
         ticketKey: result.ticketKey,

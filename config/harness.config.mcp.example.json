@@ -208,6 +208,12 @@
       "rootDir": "../data/logs"
     }
   },
+  "unattended": {
+    "intervalMinutes": 15,
+    "maxOpenPullRequests": 3,
+    "maxTicketsPerCycle": 1,
+    "stateDirectory": "../data/unattended"
+  },
   "scheduling": {
     "enabled": true,
     "lockFile": "../data/run.lock",

@@ -5,7 +5,7 @@ import path from "node:path";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 
 import { createMcpClient } from "../src/mcp/create-mcp-client.js";
-import { terminateProcessTree } from "../src/agent-runtime/runtime-process-policy.js";
+import { terminateProcessTree } from "../src/process/process-tree.js";
 
 test("fixture MCP client rejects actions outside the configured allowlist", async () => {
   const client = createMcpClient({

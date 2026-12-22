@@ -4,7 +4,7 @@ import { AgentRuntimeAdapter } from "./agent-runtime-adapter.js";
 import { buildClaudeCodeArgs, resolveClaudeCodeToolPolicy } from "./claude-code-args.js";
 import { describeMissingFlags, probeClaudeCodeCapabilities } from "./claude-code-capabilities.js";
 import { resolveClaudeCodeLauncher } from "./claude-code-launcher.js";
-import { runClaudeCodeProcess } from "./claude-code-process.js";
+import { runProcess } from "../process/run-process.js";
 import { buildClaudeCodePrompt } from "./claude-code-prompt.js";
 import { interpretClaudeCodeOutcome } from "./claude-code-result.js";
 import { buildClaudeCodeSchema } from "./claude-code-schema.js";
@@ -106,9 +106,9 @@ export class ClaudeCodeAgentRuntimeAdapter extends AgentRuntimeAdapter {
       return { capabilities, loggedIn: true, authMethod: "ANTHROPIC_API_KEY, not verified" };
     }
 
-    const outcome = await runClaudeCodeProcess({
-      launcher,
-      args: ["auth", "status"],
+    const outcome = await runProcess({
+      command: launcher.command,
+      args: [...launcher.prefixArgs, "auth", "status"],
       cwd: os.tmpdir(),
       env,
       timeoutMs: 30000
@@ -162,7 +162,16 @@ export class ClaudeCodeAgentRuntimeAdapter extends AgentRuntimeAdapter {
       maxBudgetUsd
     });
     const startedAt = new Date();
-    const outcome = await runClaudeCodeProcess({ launcher, args, cwd, env, input: prompt, timeoutMs });
+    const outcome = await runProcess({
+      command: launcher.command,
+      args: [...launcher.prefixArgs, ...args],
+      cwd,
+      env,
+      input: prompt,
+      timeoutMs,
+      signal: this.abortSignal,
+      childRegistry: this.childRegistry
+    });
     const endedAt = new Date();
     const { result, usage, failure } = interpretClaudeCodeOutcome(outcome, { timeoutMs });
 
@@ -173,6 +182,10 @@ export class ClaudeCodeAgentRuntimeAdapter extends AgentRuntimeAdapter {
         input,
         usage ?? { costUsd: maxBudgetUsd, costEstimated: true, durationMs: endedAt - startedAt }
       );
+    }
+
+    if (!usage && this.abortSignal?.aborted) {
+      this.logger?.warn?.("Claude Code call interrupted, its cost is not known", { phase, ticketKey: input?.ticket?.key ?? "" });
     }
 
     if (failure) {

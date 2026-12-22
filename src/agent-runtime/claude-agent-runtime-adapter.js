@@ -58,6 +58,7 @@ export class ClaudeAgentRuntimeAdapter extends HttpAgentRuntimeAdapter {
       headers: this.buildHeaders(),
       body: this.buildRequestBody(phase, input),
       timeoutMs: this.getTimeoutMs(),
+      signal: this.abortSignal,
       provider: this.provider,
       phase,
       model: this.model

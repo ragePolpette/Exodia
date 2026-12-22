@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
 import { AgentRuntimeAdapter } from "./agent-runtime-adapter.js";
 import { AgentRuntimeInvocationError, buildRuntimeDiagnostics } from "./runtime-diagnostics.js";
-import { buildRuntimeProcessEnv, resolveRuntimeWorkingDirectory, terminateProcessTree } from "./runtime-process-policy.js";
+import { buildRuntimeProcessEnv, resolveRuntimeWorkingDirectory } from "./runtime-process-policy.js";
+import { terminateProcessTree } from "../process/process-tree.js";
 
 export function resolveCodexTimeoutSettings(providerConfig = {}, env = {}) {
   const adapterTimeoutMs = Math.max(1000, Number(providerConfig.timeoutMs ?? 120000) || 120000);
@@ -24,7 +25,7 @@ export function resolveCodexTimeoutSettings(providerConfig = {}, env = {}) {
   };
 }
 
-function runJsonCommand({ command, args, cwd, env, input, timeoutMs, provider, phase, model }) {
+function runJsonCommand({ command, args, cwd, env, input, timeoutMs, signal, childRegistry, provider, phase, model }) {
   return new Promise((resolve, reject) => {
     const startedAt = new Date().toISOString();
     const child = spawn(command, args, {
@@ -33,6 +34,7 @@ function runJsonCommand({ command, args, cwd, env, input, timeoutMs, provider, p
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"]
     });
+    childRegistry?.track(child);
 
     const stdoutChunks = [];
     const stderrChunks = [];
@@ -47,6 +49,7 @@ function runJsonCommand({ command, args, cwd, env, input, timeoutMs, provider, p
       if (timeoutHandle) {
         clearTimeout(timeoutHandle);
       }
+      signal?.removeEventListener("abort", terminateChild);
       callback(value);
     };
 
@@ -72,7 +75,11 @@ function runJsonCommand({ command, args, cwd, env, input, timeoutMs, provider, p
           ...extras
         })
       });
-    const terminateChild = () => terminateProcessTree(child);
+    // After an abort the "close" event settles the call, so the child no longer writes to the worktree.
+    function terminateChild() {
+      terminateProcessTree(child);
+    }
+    signal?.addEventListener("abort", terminateChild, { once: true });
 
     child.stdout.on("data", (chunk) => stdoutChunks.push(chunk));
     child.stderr.on("data", (chunk) => stderrChunks.push(chunk));
@@ -156,6 +163,8 @@ export class CodexCliAgentRuntimeAdapter extends AgentRuntimeAdapter {
         payload: input
       },
       timeoutMs: timeouts.adapterTimeoutMs,
+      signal: this.abortSignal,
+      childRegistry: this.childRegistry,
       provider: this.provider,
       phase,
       model: this.model

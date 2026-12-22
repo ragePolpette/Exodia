@@ -213,6 +213,56 @@ export class McpBitbucketAdapter {
     });
   }
 
+  requestPullRequest(operation, pullRequestId, extras = {}) {
+    return this.client.request({
+      server: this.server,
+      action: this.resolveOperation(operation, operation),
+      payload: { repository: this.repository, repositoryId: this.repositoryId, pullRequestId, ...extras }
+    });
+  }
+
+  async getPullRequest(pullRequestId) {
+    return this.requestPullRequest("getPullRequest", pullRequestId);
+  }
+
+  async listPullRequestComments(pullRequestId) {
+    return (await this.requestPullRequest("listPullRequestComments", pullRequestId)).comments ?? [];
+  }
+
+  async listPullRequestStatuses(pullRequestId) {
+    return (await this.requestPullRequest("listPullRequestStatuses", pullRequestId)).statuses ?? [];
+  }
+
+  async getPullRequestFailureOutput(pullRequestId) {
+    return (await this.requestPullRequest("getPullRequestFailureOutput", pullRequestId)).steps ?? [];
+  }
+
+  async replyToPullRequestComment(pullRequestId, commentId, content) {
+    return this.requestPullRequest("replyToPullRequestComment", pullRequestId, { commentId, content });
+  }
+
+  async checkoutPullRequestBranch(ticket, branchName) {
+    return this.client.request({
+      server: this.server,
+      action: this.resolveOperation("checkoutPullRequestBranch", "checkoutPullRequestBranch"),
+      payload: {
+        repository: this.repository,
+        workspaceRoot: this.workspaceRoot,
+        baseBranch: this.baseBranch,
+        branchName,
+        ticket
+      }
+    });
+  }
+
+  async stashInterruptedWork(branchName) {
+    return this.client.request({
+      server: this.server,
+      action: this.resolveOperation("stashInterruptedWork", "stashInterruptedWork"),
+      payload: { repository: this.repository, workspaceRoot: this.workspaceRoot, branchName }
+    });
+  }
+
   async assertNoMergePolicy() {
     if (this.allowMerge) {
       throw new Error("Merge must remain disabled for the harness");

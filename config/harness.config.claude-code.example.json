@@ -77,6 +77,23 @@
     },
     "allowedCommandPrefixes": [["npm", "test"], ["npm", "run", "lint"]]
   },
+  "followUp": {
+    "enabled": true,
+    "allowedReviewers": [],
+    "maxRoundsPerPullRequest": 3
+  },
+  "unattended": {
+    "intervalMinutes": 15,
+    "maxOpenPullRequests": 3,
+    "maxTicketsPerCycle": 1,
+    "maxAttemptsPerTicket": 3,
+    "shutdownTimeoutMs": 20000,
+    "stateDirectory": "../data/unattended",
+    "http": {
+      "host": "127.0.0.1",
+      "port": 8786
+    }
+  },
   "logging": {
     "level": "info",
     "includeTimestamp": true

@@ -98,6 +98,24 @@
           },
           "openPullRequest": {
             "action": "openPullRequest"
+          },
+          "getPullRequest": {
+            "action": "getPullRequest"
+          },
+          "listPullRequestComments": {
+            "action": "listPullRequestComments"
+          },
+          "listPullRequestStatuses": {
+            "action": "listPullRequestStatuses"
+          },
+          "getPullRequestFailureOutput": {
+            "action": "getPullRequestFailureOutput"
+          },
+          "replyToPullRequestComment": {
+            "action": "replyToPullRequestComment"
+          },
+          "checkoutPullRequestBranch": {
+            "action": "checkoutPullRequestBranch"
           }
         }
       }
@@ -230,6 +248,10 @@
       "listTicketComments",
       "listThreadReplies",
       "findOpenPullRequest",
+      "getPullRequest",
+      "listPullRequestComments",
+      "listPullRequestStatuses",
+      "getPullRequestFailureOutput",
       "recall",
       "digest",
       "forFiles",
@@ -242,6 +264,23 @@
     "file": {
       "enabled": true,
       "rootDir": "../data/logs"
+    }
+  },
+  "followUp": {
+    "enabled": true,
+    "allowedReviewers": ["Your Reviewer Display Name"],
+    "maxRoundsPerPullRequest": 3
+  },
+  "unattended": {
+    "intervalMinutes": 15,
+    "maxOpenPullRequests": 3,
+    "maxTicketsPerCycle": 1,
+    "maxAttemptsPerTicket": 3,
+    "shutdownTimeoutMs": 20000,
+    "stateDirectory": "../data/unattended",
+    "http": {
+      "host": "127.0.0.1",
+      "port": 8786
     }
   },
   "scheduling": {

@@ -164,7 +164,8 @@ export class McpLlmMemoryAdapter {
     });
   }
 
-  async releaseWorktree({ worktree }) {
-    return this.track(() => this.request("releaseWorktree", { worktree, agentId: this.claimAgentId }));
+  /** `agentId` names another holder: only for claims left behind by a run that no longer exists. */
+  async releaseWorktree({ worktree, agentId = this.claimAgentId }) {
+    return this.track(() => this.request("releaseWorktree", { worktree, agentId }));
   }
 }

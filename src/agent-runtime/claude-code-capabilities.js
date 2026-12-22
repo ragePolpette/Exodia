@@ -1,6 +1,6 @@
 import os from "node:os";
 import { documentedFlags } from "./claude-code-args.js";
-import { runClaudeCodeProcess } from "./claude-code-process.js";
+import { runProcess } from "../process/run-process.js";
 
 export const verifiedClaudeCodeVersion = "2.1.355";
 
@@ -13,7 +13,13 @@ function listMissingFlags(helpText) {
 
 async function probe(launcher, env) {
   const run = (args) =>
-    runClaudeCodeProcess({ launcher, args, cwd: os.tmpdir(), env, timeoutMs: probeTimeoutMs });
+    runProcess({
+      command: launcher.command,
+      args: [...launcher.prefixArgs, ...args],
+      cwd: os.tmpdir(),
+      env,
+      timeoutMs: probeTimeoutMs
+    });
   // A non-numeric value makes the CLI reject the option before any request is sent.
   const [version, help, maxTurns] = await Promise.all([
     run(["--version"]),

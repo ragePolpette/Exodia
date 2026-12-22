@@ -126,6 +126,19 @@ export class BitbucketAdapter {
     };
   }
 
+  // Mock pull requests stay open and nobody reviews them.
+  async getPullRequest(pullRequestId) {
+    return { id: pullRequestId, title: "", description: "", state: "OPEN", link: "", sourceBranch: "" };
+  }
+
+  async listPullRequestComments(_pullRequestId) {
+    return [];
+  }
+
+  async listPullRequestStatuses(_pullRequestId) {
+    return [];
+  }
+
   async assertNoMergePolicy() {
     if (this.allowMerge) {
       throw new Error("Merge must remain disabled for the harness");

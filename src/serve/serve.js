@@ -1,0 +1,214 @@
+import { readFileSync } from "node:fs";
+import { once } from "node:events";
+import { InteractionStore } from "../interaction/interaction-store.js";
+import { createLogger } from "../logging/logger.js";
+import { CycleStore, localDay } from "../orchestration/cycle-store.js";
+import { recoverInterruptedWork, runCycle } from "../orchestration/run-cycle.js";
+import { resolveExecutionTrustLevel, resolveRunSettings } from "../orchestration/run-context.js";
+import { logDeprecations } from "../orchestration/run-harness.js";
+import { summarizeQueue, toPublicItems, WorkItemStore } from "../orchestration/work-item-store.js";
+import { releaseHeldLocksSync } from "../scheduling/run-lock.js";
+import { createAdminServer } from "./admin-server.js";
+import { CycleScheduler } from "./cycle-scheduler.js";
+import { createEventEmitter } from "./event-stream.js";
+
+export const adminTokenVariable = "EXODIA_ADMIN_TOKEN";
+const stopSignals = ["SIGINT", "SIGTERM", "SIGBREAK", "SIGHUP"];
+const connectionGraceMs = 500;
+const { version } = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
+const emptyMemoryUsage = { recalls: 0, itemsUsed: 0, notes: 0, saves: 0, failures: 0, degraded: false };
+
+function toPublicRun({ id, kind, startedAt, endedAt, status, ticketCount, pullRequestsOpened, costUsd, error }) {
+  return { id, kind, startedAt, endedAt, status, ticketCount, pullRequestsOpened, costUsd, error };
+}
+
+/** Reads the admin key and removes it from the environment, which test commands of the target inherit. */
+export function takeAdminToken(processEnv = process.env) {
+  const token = `${processEnv[adminTokenVariable] ?? ""}`.trim();
+  delete processEnv[adminTokenVariable];
+  return token;
+}
+
+export class ExodiaService {
+  constructor({ config, token, emit, dryRunOverride, executionEnabledOverride }) {
+    this.config = config;
+    this.overrides = { dryRunOverride, executionEnabledOverride };
+    this.emit = emit;
+    this.settings = resolveRunSettings(config, this.overrides);
+    this.startedAt = new Date().toISOString();
+    this.cycles = new CycleStore(config.unattended.cyclesFile);
+    this.workItems = new WorkItemStore(config.unattended.workItemsFile);
+    this.abortController = new AbortController();
+    this.stopRequest = Promise.withResolvers();
+    this.logger = createLogger({
+      level: config.logging?.level ?? "info",
+      includeTimestamp: config.logging?.includeTimestamp ?? false,
+      redaction: config.security?.redaction
+    });
+    const onError = (error) => this.logger.error("Unexpected error", { error: error.message });
+    this.scheduler = new CycleScheduler({
+      runCycle: () =>
+        runCycle({
+          config,
+          abortSignal: this.abortController.signal,
+          emit,
+          cycles: this.cycles,
+          workItems: this.workItems,
+          ...this.overrides
+        }),
+      intervalMs: config.unattended.intervalMinutes * 60000,
+      pauseFile: config.unattended.pauseFile,
+      emit,
+      onError: (error) => {
+        onError(error);
+        emit("cycle.failed", { level: "ERROR", status: "failed", reasonCode: error.code });
+      }
+    });
+    this.server = createAdminServer({ control: this, token, onError });
+  }
+
+  async start() {
+    const { host, port } = this.config.unattended.http;
+    this.server.listen(port, host);
+    await once(this.server, "listening");
+    logDeprecations(this.config, this.logger);
+    await recoverInterruptedWork({
+      config: this.config,
+      cycles: this.cycles,
+      workItems: this.workItems,
+      ...this.overrides
+    }).catch((error) => this.logger.error("Recovery failed, the next cycle tries again", { error: error.message }));
+    this.emit("started", { status: this.settings.dryRun ? "dry_run" : "real" });
+    await this.scheduler.start((await this.cycles.read()).runs[0]?.startedAt);
+    return this.server.address();
+  }
+
+  health() {
+    return {
+      status: "ok",
+      server: "exodia",
+      version,
+      state: this.scheduler.state,
+      dryRun: this.settings.dryRun
+    };
+  }
+
+  async status() {
+    const { runs, counters, spentByDay, spentTotalUsd, memory } = await this.cycles.read();
+    const [last] = runs;
+    const { interaction, agentRuntime } = this.config;
+    const questions = interaction?.enabled ? await new InteractionStore(interaction.storeFile).list() : [];
+    return {
+      state: this.scheduler.state,
+      dryRun: this.settings.dryRun,
+      trustLevel: resolveExecutionTrustLevel(this.config, this.settings),
+      runtime: {
+        provider: agentRuntime.enabled ? agentRuntime.provider : "none",
+        model: agentRuntime.providers?.[agentRuntime.provider]?.model || agentRuntime.model || ""
+      },
+      startedAt: this.startedAt,
+      lastCycle: last
+        ? {
+            id: last.id,
+            startedAt: last.startedAt,
+            endedAt: last.endedAt,
+            status: last.status,
+            error: last.error,
+            followUps: last.followUps,
+            intake: last.intake
+          }
+        : null,
+      nextCycleAt: this.scheduler.nextCycleAt,
+      queue: summarizeQueue(await this.workItems.list()),
+      approvals: { pending: questions.filter((question) => question.status === "awaiting_response").length },
+      budget: {
+        maxUsdPerRun: agentRuntime.budget?.maxUsdPerRun ?? 0,
+        spentTodayUsd: spentByDay[localDay()] ?? 0,
+        spentTotalUsd
+      },
+      memory: memory ?? emptyMemoryUsage,
+      counters
+    };
+  }
+
+  async items() {
+    return { items: toPublicItems(await this.workItems.list(), this.config.security?.redaction) };
+  }
+
+  async runs(limit) {
+    return { runs: (await this.cycles.read()).runs.slice(0, limit).map(toPublicRun) };
+  }
+
+  async pause() {
+    return this.scheduler.stopping ? false : this.scheduler.pause();
+  }
+
+  async resume() {
+    return this.scheduler.stopping ? false : this.scheduler.resume();
+  }
+
+  cycle() {
+    return this.scheduler.trigger();
+  }
+
+  shutdown() {
+    this.requestStop("dashboard");
+  }
+
+  /** Every way of switching Exodia off ends here. Asking again changes nothing. */
+  requestStop(reasonCode) {
+    if (!this.scheduler.stopping) {
+      this.scheduler.stopping = true;
+      this.abortController.abort();
+      this.stopRequest.resolve(reasonCode);
+    }
+  }
+
+  /** Resolves when Exodia has stopped, with false if the running cycle did not end in time. */
+  async waitUntilStopped() {
+    const reasonCode = await this.stopRequest.promise;
+    let deadline;
+    const inTime = await Promise.race([
+      this.scheduler.stop().then(() => true),
+      new Promise((resolve) => {
+        deadline = setTimeout(() => resolve(false), this.config.unattended.shutdownTimeoutMs);
+      })
+    ]);
+    clearTimeout(deadline);
+    if (!inTime) {
+      this.logger.error("The running cycle did not end in time, leaving anyway");
+      releaseHeldLocksSync();
+    }
+
+    // The answer to the shutdown request itself may still be on its way.
+    const closed = once(this.server, "close");
+    this.server.close();
+    const cutOff = setTimeout(() => this.server.closeAllConnections(), connectionGraceMs);
+    await closed;
+    clearTimeout(cutOff);
+    this.emit("stopped", { level: inTime ? "INFO" : "WARN", status: inTime ? "clean" : "forced", reasonCode });
+    return inTime;
+  }
+}
+
+/** Runs until it is told to stop. Resolves with the exit code of the process. */
+export async function serve({ config, processEnv = process.env, ...overrides }) {
+  const emit = createEventEmitter((line) => process.stdout.write(line));
+  const service = new ExodiaService({ config, token: takeAdminToken(processEnv), emit, ...overrides });
+  let signals = 0;
+  for (const signal of stopSignals) {
+    process.on(signal, () => {
+      signals += 1;
+      if (signals > 1) {
+        releaseHeldLocksSync();
+        process.exit(1);
+      }
+      service.requestStop("signal");
+    });
+  }
+  // The supervisor that reads the events may go away first; Exodia still has to end cleanly.
+  process.stdout.on("error", () => {});
+
+  await service.start();
+  return (await service.waitUntilStopped()) ? 0 : 1;
+}

@@ -72,6 +72,21 @@ export function normalizeRuntimeDiagnostics(value) {
   return buildRuntimeDiagnostics(value);
 }
 
+const unavailableCodes = new Set([
+  "AGENT_RUNTIME_NOT_AUTHENTICATED",
+  "AGENT_RUNTIME_NOT_FOUND",
+  "AGENT_RUNTIME_UNSUPPORTED_CLI",
+  "AGENT_RUNTIME_WORKSPACE_MISSING",
+  "AGENT_RUNTIME_SUBPROCESS_ERROR",
+  "AGENT_RUNTIME_API_ERROR",
+  "AGENT_RUNTIME_HTTP_FAILED"
+]);
+
+/** The runtime could not work at all, which says nothing about the ticket: retry later. */
+export function isRuntimeUnavailableCode(code) {
+  return unavailableCodes.has(code);
+}
+
 export function failureKindFromDiagnostics(diagnostics = {}) {
   const code = `${diagnostics?.code ?? ""}`.toUpperCase();
   if (diagnostics?.timedOut || code.includes("TIMEOUT")) {

@@ -136,6 +136,39 @@ export async function handleGitWorktreeAction(action, payload) {
     };
   }
 
+  if (action === "checkoutPullRequestBranch") {
+    const workspaceRoot = requireWorkspaceRoot(payload, action);
+    const branchName = requireRefName(payload.branchName, "branch name");
+    const baseBranch = requireRefName(payload.baseBranch, "base branch");
+    if (branchName === baseBranch) {
+      throw new Error(`Refusing to work on the base branch ${baseBranch} as a pull request branch`);
+    }
+    await assertTicketWorktree(workspaceRoot);
+    await assertCleanWorktree(workspaceRoot);
+    // The remote branch is the truth: a reviewer may have pushed to it since the last round.
+    await runGit(workspaceRoot, ["fetch", "origin", `+refs/heads/${branchName}:refs/remotes/origin/${branchName}`]);
+    await runGit(workspaceRoot, ["checkout", "-B", branchName, `origin/${branchName}`]);
+    return {
+      branchName,
+      commitSha: await runGit(workspaceRoot, ["rev-parse", "HEAD"])
+    };
+  }
+
+  if (action === "stashInterruptedWork") {
+    const workspaceRoot = requireWorkspaceRoot(payload, action);
+    const branchName = requireRefName(payload.branchName, "branch name");
+    await assertTicketWorktree(workspaceRoot);
+    const currentBranch = await runGit(workspaceRoot, ["rev-parse", "--abbrev-ref", "HEAD"]);
+    const status = await runGit(workspaceRoot, ["status", "--porcelain", "--untracked-files=all"]);
+    if (currentBranch !== branchName || !status) {
+      return { stashed: false, currentBranch };
+    }
+
+    // Kept in the stash instead of deleted: someone may have edited the files after the interruption.
+    await runGit(workspaceRoot, ["stash", "push", "--include-untracked", "-m", `exodia: interrupted work on ${branchName}`]);
+    return { stashed: true, currentBranch };
+  }
+
   if (action === "checkoutBranch") {
     const workspaceRoot = requireWorkspaceRoot(payload, action);
     const branchName = requireRefName(payload.branchName, "branch name");

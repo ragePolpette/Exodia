@@ -1,6 +1,7 @@
 import { AgentRuntimeInvocationError, buildRuntimeDiagnostics } from "./runtime-diagnostics.js";
 
 export const runBudgetExhaustedCode = "AGENT_RUNTIME_RUN_BUDGET_EXHAUSTED";
+export const runCancelledCode = "AGENT_RUNTIME_RUN_CANCELLED";
 
 const summedFields = [
   "costUsd",
@@ -38,6 +39,24 @@ export function isRunBudgetExhaustedError(error) {
   return error?.code === runBudgetExhaustedCode;
 }
 
+/** The run ended early (budget reached or Exodia is stopping): the work is deferred, not failed. */
+export function isRunStoppedError(error) {
+  return error?.code === runBudgetExhaustedCode || error?.code === runCancelledCode;
+}
+
+/** Status of the ticket whose work a stopped run left undone. */
+export function deferredStatusOf(error) {
+  return error?.code === runCancelledCode ? "interrupted" : "deferred_budget";
+}
+
+export function createRunCancelledError({ provider = "", phase = "", model = "" } = {}) {
+  const message = "Exodia is stopping";
+  return new AgentRuntimeInvocationError(message, {
+    code: runCancelledCode,
+    diagnostics: buildRuntimeDiagnostics({ provider, phase, model, code: runCancelledCode, message })
+  });
+}
+
 /** Usage of every runtime call in one run, shared by all phases, plus the run-level spending limit. */
 export class RuntimeUsageLedger {
   constructor({ maxUsdPerRun = 0 } = {}) {
@@ -45,6 +64,11 @@ export class RuntimeUsageLedger {
     this.totals = emptyTotals();
     this.byPhase = new Map();
     this.byTicket = new Map();
+    this.errors = [];
+  }
+
+  recordError({ phase = "", ticketKey = "", code = "" } = {}) {
+    this.errors.push({ phase, ticketKey, code: code || "AGENT_RUNTIME_FAILED" });
   }
 
   record({ phase = "", ticketKey = "", usage } = {}) {

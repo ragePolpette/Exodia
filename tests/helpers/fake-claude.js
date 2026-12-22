@@ -47,14 +47,17 @@ export async function createFakeClaude(scenario = {}) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "exodia-fake-claude-"));
   const command = path.join(directory, "claude.mjs");
   const defaults = Object.fromEntries(Object.entries(phaseOutputs).map(([phase, output]) => [phase, { output }]));
+  const setScenario = (next) =>
+    writeFile(
+      path.join(directory, "scenario.json"),
+      JSON.stringify({ ...next, phases: { ...defaults, ...next.phases } })
+    );
   await copyFile(fakeScript, command);
-  await writeFile(
-    path.join(directory, "scenario.json"),
-    JSON.stringify({ ...scenario, phases: { ...defaults, ...scenario.phases } })
-  );
+  await setScenario(scenario);
 
   return {
     command,
+    setScenario,
     async calls() {
       const raw = await readFile(path.join(directory, "calls.jsonl"), "utf8").catch(() => "");
       return raw.split("\n").filter(Boolean).map((line) => JSON.parse(line));

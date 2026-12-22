@@ -3,7 +3,9 @@ const terminalStates = new Set([
   "not_feasible",
   "blocked",
   "failed",
-  "pr_opened"
+  "pr_opened",
+  "merged",
+  "declined"
 ]);
 
 export const workflowStates = [
@@ -19,7 +21,9 @@ export const workflowStates = [
   "not_feasible",
   "blocked",
   "failed",
-  "pr_opened"
+  "pr_opened",
+  "merged",
+  "declined"
 ];
 
 function normalizeWorkflowState(state) {

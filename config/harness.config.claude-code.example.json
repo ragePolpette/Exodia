@@ -1,0 +1,101 @@
+{
+  "mode": "triage-and-execution",
+  "dryRun": true,
+  "memory": {
+    "backend": "file",
+    "filePath": "../data/memory.json"
+  },
+  "agentRuntime": {
+    "enabled": true,
+    "provider": "claude-code",
+    "workspaceRoot": "C:\\path\\to\\your\\workspace",
+    "requireTargetInstructions": false,
+    "budget": {
+      "maxUsdPerRun": 5
+    },
+    "providers": {
+      "claude-code": {
+        "command": "claude",
+        "model": "opus",
+        "phaseModels": {
+          "audit": "sonnet",
+          "implementation_verification": "sonnet"
+        },
+        "effort": "",
+        "maxTurns": {
+          "analysis": 40,
+          "audit": 25,
+          "implementation": 80,
+          "implementation_verification": 30
+        },
+        "maxBudgetUsd": 2,
+        "timeoutMs": 900000,
+        "allowCommands": true,
+        "auth": "subscription",
+        "envPassthrough": []
+      }
+    }
+  },
+  "adapters": {
+    "jira": {
+      "kind": "mock",
+      "mock": {
+        "ticketSource": "config.mockTickets"
+      }
+    },
+    "llmMemory": {
+      "kind": "mock",
+      "mock": {
+        "backend": "file"
+      }
+    },
+    "llmSqlDb": {
+      "kind": "mock",
+      "mock": {
+        "recordRuns": true
+      }
+    },
+    "bitbucket": {
+      "kind": "mock",
+      "mock": {
+        "workspaceRoot": "C:\\path\\to\\your\\workspace"
+      }
+    }
+  },
+  "execution": {
+    "enabled": true,
+    "dryRun": true,
+    "trustLevel": "mock",
+    "baseBranch": "main",
+    "allowRealPrs": false,
+    "allowMerge": false,
+    "workspaceRoot": "C:\\path\\to\\your\\workspace"
+  },
+  "verification": {
+    "allowedPathPrefixesByRepo": {
+      "public-web": ["src", "tests"]
+    },
+    "allowedCommandPrefixes": [["npm", "test"], ["npm", "run", "lint"]]
+  },
+  "logging": {
+    "level": "info",
+    "includeTimestamp": true
+  },
+  "mockTickets": [
+    {
+      "key": "GEN-1",
+      "projectKey": "GEN",
+      "summary": "Example ticket for the Claude Code runtime",
+      "description": "Replace this with a real Jira ticket through config/local.",
+      "contextMapping": {
+        "inScope": true,
+        "productTarget": "public-app",
+        "repoTarget": "public-web",
+        "area": "example",
+        "feasibility": "feasible",
+        "confidence": 0.9,
+        "implementationHint": "Inspect the target worktree before proposing a change."
+      }
+    }
+  ]
+}

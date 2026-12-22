@@ -3,6 +3,7 @@ import { ExecutionService } from "../execution/execution-service.js";
 import { buildExecutionInsight } from "../memory/semantic-insights.js";
 import { VerificationService } from "../verification/verification-service.js";
 import { AgentPromptContextBuilder } from "../agent-runtime/agent-prompt-context.js";
+import { isRunBudgetExhaustedError } from "../agent-runtime/runtime-usage-ledger.js";
 import { inferChangeType } from "../adapters/bitbucket-adapter.js";
 import { redactText } from "../security/redaction.js";
 
@@ -278,6 +279,10 @@ export class ExecutionAgent {
         previousAttempts: attempts
       });
     } catch (error) {
+      if (isRunBudgetExhaustedError(error)) {
+        throw error;
+      }
+
       return {
         phase: "implementation_verification",
         provider: this.agentRuntime.provider,
@@ -616,6 +621,9 @@ export class ExecutionAgent {
         analysisByTicket
       );
       results.push(result);
+      if (result.status === "deferred_budget") {
+        continue;
+      }
 
       await this.ticketMemoryAdapter.upsertRecords([
         {
@@ -673,6 +681,10 @@ export class ExecutionAgent {
         productTarget: item.decision?.product_target ?? item.ticket.productTarget ?? "unknown",
         repoTarget: item.decision?.repo_target ?? item.ticket.repoTarget ?? "UNKNOWN"
       };
+      if (isRunBudgetExhaustedError(error)) {
+        return this.deferItem(scopedTicket, state, executionMode, error.message);
+      }
+
       this.logger?.error?.("Execution item failed with an unexpected error", {
         ticketKey: scopedTicket.key,
         error: error.message
@@ -684,6 +696,13 @@ export class ExecutionAgent {
 
       return this.finishWithoutPullRequest(scopedTicket, state, executionMode, "failed", reason);
     }
+  }
+
+  async deferItem(scopedTicket, state, executionMode, budgetReason) {
+    const reason = `deferred to the next run: ${budgetReason}`;
+    return state.branchName
+      ? this.finishWithoutPullRequest(scopedTicket, state, executionMode, "deferred_budget", reason)
+      : this.service.buildPlannedResult(scopedTicket, "deferred_budget", reason);
   }
 
   async executeItem(item, prompts, executionMode, analysisByTicket, state = {}) {
@@ -765,6 +784,10 @@ export class ExecutionAgent {
           implementationAttempts: 0
         }
       );
+    }
+
+    if (this.agentRuntime?.isPhaseEnabled("implementation") && this.shouldRunImplementation(executionMode)) {
+      this.agentRuntime.assertRunBudget?.("implementation");
     }
 
     if (executionMode !== "dry-run-mcp") {

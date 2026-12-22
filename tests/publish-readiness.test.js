@@ -34,6 +34,7 @@ async function createWorkspace() {
     "harness.config.example.json",
     "harness.config.mcp.example.json",
     "harness.config.real.example.json",
+    "harness.config.claude-code.example.json",
     "harness.config.triage.codex-local.example.json"
   ]) {
     await writeFile(

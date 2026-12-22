@@ -1,12 +1,24 @@
+import { normalizeClaudeCodeConfig } from "./claude-code-config.js";
 import { normalizeRuntimeDiagnostics } from "./runtime-diagnostics.js";
 
-const analysisStatuses = ["proposal_ready", "needs_human", "blocked"];
-const auditVerdicts = ["approved", "needs_refinement", "blocked"];
-const implementationStatuses = ["completed", "needs_human", "blocked", "failed"];
-const implementationVerificationStatuses = ["passed", "needs_changes", "needs_human", "blocked", "failed"];
+export const analysisStatuses = ["proposal_ready", "needs_human", "blocked"];
+export const analysisFeasibilities = ["feasible", "feasible_low_confidence", "blocked", "not_feasible"];
+export const auditVerdicts = ["approved", "needs_refinement", "blocked"];
+export const implementationStatuses = ["completed", "needs_human", "blocked", "failed"];
+export const implementationVerificationStatuses = ["passed", "needs_changes", "needs_human", "blocked", "failed"];
 
 export const agentRuntimePhases = ["analysis", "audit", "implementation", "implementation_verification"];
-export const agentRuntimeProviders = ["mock", "codex-cli", "pi", "openai", "claude", "openrouter", "ollama", "lmstudio"];
+export const agentRuntimeProviders = [
+  "mock",
+  "codex-cli",
+  "claude-code",
+  "pi",
+  "openai",
+  "claude",
+  "openrouter",
+  "ollama",
+  "lmstudio"
+];
 
 const defaultCapabilities = {
   supportsStructuredOutput: true,
@@ -161,10 +173,14 @@ export function normalizeAgentRuntimeConfig(config = {}) {
     implementation: {
       maxVerificationLoops: Math.max(1, Number(config.implementation?.maxVerificationLoops ?? 3) || 3)
     },
+    budget: {
+      maxUsdPerRun: Math.max(0, Number(config.budget?.maxUsdPerRun ?? 0) || 0)
+    },
     providers: {
       mock: {
         ...(config.providers?.mock ?? {})
       },
+      "claude-code": normalizeClaudeCodeConfig(config.providers?.["claude-code"], config.model),
       "codex-cli": {
         command: `${config.providers?.["codex-cli"]?.command ?? "codex"}`.trim() || "codex",
         args: Array.isArray(config.providers?.["codex-cli"]?.args)

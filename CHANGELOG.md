@@ -4,6 +4,17 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `claude-code` runtime provider: Exodia starts the Claude Code CLI (`claude -p`) in the target worktree for analysis, audit, implementation, and implementation verification. The prompt goes through stdin, the answer comes from `structured_output` validated against the phase schema. The existing `claude` provider (HTTP API) is unchanged. See `config/harness.config.claude-code.example.json`.
+- Every call runs with `--restricted --strict-mcp-config --permission-prompts none --permission-mode dontAsk --no-session-persistence --disable-slash-commands`, so hooks, settings, and MCP servers committed in the target repository are not loaded. The flags are checked once per process against the installed CLI; a missing flag stops the call with an update hint instead of being dropped.
+- Tools per phase: `Read`, `Grep`, `Glob` everywhere; `Edit` and `Write` only for implementation in real execution, plus `Bash` limited to `verification.allowedCommandPrefixes` (`allowCommands: false` removes it). The CLI always lets its own list of read-only commands (such as `ls` or `git log`) run inside the worktree. An allowlisted test command executes code from the worktree, including code the agent just wrote.
+- `auth: "subscription"` (default) never forwards `ANTHROPIC_API_KEY`, also when it is listed in `envPassthrough`; `auth: "api-key"` forwards it and fails when it is not set.
+- On Windows the npm `claude.cmd` shim is resolved to its real target and started without a shell. The CLI is looked up only in absolute `PATH` entries, never in the target worktree.
+- Runtime usage (cost, tokens, turns, duration, denied tool calls) is recorded per call and reported by phase and ticket in the run summary, the final report, and the execution report.
+- `agentRuntime.budget.maxUsdPerRun`: when the limit is reached no new runtime call starts, and the remaining tickets end as `deferred_budget`. Deferred tickets are not stored in ticket memory and are evaluated again by the next run. A call that times out is counted at its cap, because the CLI reports no cost for it.
+- `doctor` command: checks node, git, the agent runtime (version, flags, sign-in), the target worktree, the real execution policies, and that each configured MCP server (stdio or HTTP) exposes the tools Exodia calls. It makes no paid call unless `--probe` is passed; `--json` prints a machine-readable result; the exit code is 1 on failure.
+
 ### Security
 
 - Interaction answers are accepted only from authors listed in `interaction.allowedResponders` (Jira account id, email, or display name). The list is empty by default, so no human answer or approval is accepted until it is configured.
@@ -34,6 +45,8 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- With the `claude-code` runtime, the changed files of a real implementation are read from git instead of trusting the list declared by the model, and the implementation verifier receives the real diff.
+- A runtime failure while refining an analysis leaves the ticket in review instead of aborting the whole run.
 - `withRunLock` no longer deletes a lock file owned by another run when the lock is already held.
 - A failing run now always writes a summary (text and JSON) with status, error, and audit trail.
 - JSON state files (memory, workflow, interactions, MCP shadow memory) are written atomically through a temporary file and rename.

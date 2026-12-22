@@ -10,10 +10,11 @@ export const triageStatuses = [
   "not_feasible",
   "feasible",
   "feasible_low_confidence",
-  "blocked"
+  "blocked",
+  "deferred_budget"
 ];
 
-export const verificationStatuses = ["approved", "blocked", "needs_review"];
+export const verificationStatuses = ["approved", "blocked", "needs_review", "deferred_budget"];
 export const auditVerdicts = ["approved", "needs_refinement", "blocked"];
 
 export const terminalOutcomes = ["not_feasible", "pr_opened", "implemented", "blocked"];

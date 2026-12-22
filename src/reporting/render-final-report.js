@@ -1,3 +1,5 @@
+import { renderRuntimeUsageLines } from "./render-runtime-usage.js";
+
 export function renderFinalReport(summary) {
   const lines = [
     "Exodia Final Report",
@@ -44,6 +46,8 @@ export function renderFinalReport(summary) {
   if (Object.keys(summary.executionCounts ?? {}).length === 0) {
     lines.push("- none: 0");
   }
+
+  lines.push(...renderRuntimeUsageLines(summary.runtimeUsage));
 
   if (summary.workflow?.counts) {
     lines.push("Workflow counts:");

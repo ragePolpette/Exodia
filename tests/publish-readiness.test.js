@@ -42,9 +42,8 @@ async function createWorkspace() {
         {
           adapters: {
             jira: { mcp: { cloudId: "your-site.atlassian.net" } },
-            llmContext: { mcp: { workspaceRoot: "C:\\path\\to\\your\\workspace" } },
-            llmMemory: { mcp: { namespace: "your-harness-namespace" } },
-            llmSqlDb: { mcp: { namespace: "your-harness-namespace" } },
+            llmMemory: { mcp: { projectId: "your-harness-project" } },
+            llmSqlDb: { mcp: { targets: { prod: { targetId: "" } } } },
             bitbucket: {
               mcp: {
                 repository: "your-repository",

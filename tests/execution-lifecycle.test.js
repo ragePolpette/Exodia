@@ -83,7 +83,8 @@ function createAgent({
     allowedPathPrefixesByRepo: { "core-app": ["src"] },
     allowedCommandPrefixes: [["npm", "test"]]
   },
-  agentRuntime = createRuntime()
+  agentRuntime = createRuntime(),
+  semanticMemoryAdapter = {}
 }) {
   const memoryWrites = [];
   return {
@@ -92,7 +93,7 @@ function createAgent({
       bitbucketAdapter,
       jiraAdapter: {},
       ticketMemoryAdapter: { upsertRecords: async (records) => memoryWrites.push(...records) },
-      semanticMemoryAdapter: {},
+      semanticMemoryAdapter,
       sqlDbAdapter: {},
       executionConfig: {
         enabled: true,
@@ -344,7 +345,7 @@ test("the execution report lists the diff stat of each ticket", async () => {
   const report = renderExecutionReport({
     mode: "triage-and-execution",
     dryRun: false,
-    adapterKinds: { jira: "mock", llmContext: "mock", llmMemory: "mock", llmSqlDb: "mock", bitbucket: "mcp" },
+    adapterKinds: { jira: "mock", llmMemory: "mock", llmSqlDb: "mock", bitbucket: "mcp" },
     verification: [],
     verificationCounts: {},
     executionCounts: { pr_opened: 1 },
@@ -394,4 +395,103 @@ test("an unexpected error after branch creation resets the ticket worktree", asy
   assert.equal(result.status, "failed");
   assert.equal(result.workspaceReset, "done");
   assert.equal(bitbucketAdapter.operations.at(-1), "reset:fix/GEN-18-lifecycle");
+});
+
+function createClaimingMemory(claimResult, operations) {
+  return {
+    async claimWorktree({ worktree }) {
+      operations.push(`claim:${worktree}`);
+      return claimResult;
+    },
+    async releaseWorktree({ worktree }) {
+      operations.push(`release:${worktree}`);
+      return { released: true };
+    },
+    async captureExecutionInsight() {
+      return { stored: true, id: "ep-execution" };
+    }
+  };
+}
+
+test("real execution claims the worktree before touching it and releases it afterwards", async () => {
+  const workspaceRoot = await createGitWorkspace();
+  await writeFile(path.join(workspaceRoot, "src", "app.js"), "export const value = 2;\n");
+  const commitResult = { commitSha: "abc123", committedPaths: ["src/app.js"] };
+  const bitbucketAdapter = createBitbucketAdapter({ workspaceRoot, commitResult });
+  const { operations } = bitbucketAdapter;
+  const agentRuntime = createRuntime({
+    implement: () => ({ status: "completed", summary: "done", changedFiles: ["src/app.js", "src/claimed-only.js"], verificationResults: [] })
+  });
+  const { agent, memoryWrites } = createAgent({
+    bitbucketAdapter,
+    workspaceRoot,
+    agentRuntime,
+    semanticMemoryAdapter: createClaimingMemory({ acquired: true, held: true }, operations)
+  });
+  const item = buildItem("GEN-20");
+  item.memoryRecall = { used: true, items: [{ id: "m1", title: "Row count" }], constraints: [] };
+  item.decision.memory_used = [{ id: "m1", kind: "memory", type: "lesson", title: "Row count" }];
+  item.decision.memory_episode_ids = ["ep-triage"];
+
+  const [result] = await agent.run([item]);
+
+  const worktree = `${path.basename(workspaceRoot)}/core-app`;
+  assert.equal(result.status, "pr_opened");
+  assert.deepEqual(operations.slice(0, 2), [`claim:${worktree}`, "checkout:main"]);
+  assert.equal(operations.at(-1), `release:${worktree}`);
+  assert.deepEqual(agentRuntime.calls[0].memory.recall, item.memoryRecall);
+  assert.match(result.pullRequestDescription, /## Memory used\n- m1 \(lesson: Row count\)/);
+  assert.deepEqual(result.memoryUsed, item.decision.memory_used);
+  assert.deepEqual(memoryWrites.at(-1).changed_files, ["src/app.js"]);
+  assert.deepEqual(memoryWrites.at(-1).memory_episode_ids, ["ep-triage", "ep-execution"]);
+});
+
+test("a worktree claimed by another run blocks the ticket without touching git", async () => {
+  const workspaceRoot = await createGitWorkspace();
+  const bitbucketAdapter = createBitbucketAdapter({ workspaceRoot });
+  const { agent } = createAgent({
+    bitbucketAdapter,
+    workspaceRoot,
+    semanticMemoryAdapter: createClaimingMemory({ acquired: false, agentId: "exodia:other" }, [])
+  });
+
+  const [result] = await agent.run([buildItem("GEN-21")]);
+
+  assert.equal(result.status, "blocked");
+  assert.match(result.reason, /already claimed by exodia:other/);
+  assert.deepEqual(bitbucketAdapter.operations, []);
+});
+
+test("the worktree claim is released when a ticket fails", async () => {
+  const workspaceRoot = await createGitWorkspace();
+  const bitbucketAdapter = createBitbucketAdapter({ workspaceRoot });
+  bitbucketAdapter.createBranch = async () => {
+    throw new Error("worktree is dirty");
+  };
+  const claims = [];
+  const { agent } = createAgent({
+    bitbucketAdapter,
+    workspaceRoot,
+    semanticMemoryAdapter: createClaimingMemory({ acquired: true, held: true }, claims)
+  });
+
+  const [result] = await agent.run([buildItem("GEN-22")]);
+
+  assert.equal(result.status, "failed");
+  assert.deepEqual(claims.map((entry) => entry.split(":")[0]), ["claim", "release"]);
+});
+
+test("a read-only execution does not claim the worktree", async () => {
+  const workspaceRoot = await createGitWorkspace();
+  const claims = [];
+  const { agent } = createAgent({
+    bitbucketAdapter: createBitbucketAdapter({ workspaceRoot }),
+    workspaceRoot,
+    dryRun: true,
+    semanticMemoryAdapter: createClaimingMemory({ acquired: true, held: true }, claims)
+  });
+
+  await agent.run([buildItem("GEN-23")]);
+
+  assert.deepEqual(claims, []);
 });

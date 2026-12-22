@@ -1,6 +1,9 @@
 import { loadPrompt } from "../prompts/load-prompt.js";
 import { ExecutionService } from "../execution/execution-service.js";
+import { appendEpisode } from "../contracts/memory-record.js";
+import { formatMemoryReference } from "../memory/memory-recall.js";
 import { buildExecutionInsight } from "../memory/semantic-insights.js";
+import { buildWorktreeKey, WorktreeClaims } from "../memory/worktree-claim.js";
 import { VerificationService } from "../verification/verification-service.js";
 import { AgentPromptContextBuilder } from "../agent-runtime/agent-prompt-context.js";
 import { inferChangeType } from "../adapters/bitbucket-adapter.js";
@@ -62,6 +65,7 @@ export class ExecutionAgent {
     this.jiraAdapter = jiraAdapter;
     this.ticketMemoryAdapter = ticketMemoryAdapter;
     this.semanticMemoryAdapter = semanticMemoryAdapter;
+    this.worktreeClaims = new WorktreeClaims({ semanticMemoryAdapter, logger });
     this.sqlDbAdapter = sqlDbAdapter;
     this.executionConfig = executionConfig;
     this.interactionService = interactionService;
@@ -334,6 +338,7 @@ export class ExecutionAgent {
         ticket: scopedTicket,
         decision: item.decision,
         verification: item.verification ?? null,
+        memory: { recall: item.memoryRecall ?? null },
         analysisProposal: analysisArtifact,
         verificationPlan: analysisArtifact?.verificationPlan ?? null,
         diagnostics,
@@ -476,6 +481,7 @@ export class ExecutionAgent {
     analysisArtifact,
     implementationExtras,
     diagnostics,
+    memoryUsed = [],
     diffStat = ""
   }) {
     const redactionConfig = this.securityConfig?.redaction;
@@ -503,6 +509,11 @@ export class ExecutionAgent {
       `- Area: ${analysisArtifact?.area ?? scopedTicket.area ?? "unknown"}`,
       diagnosticsSummary ? `- Diagnostics: ${diagnosticsSummary}` : null,
       "",
+      memoryUsed.length > 0 ? "## Memory used" : null,
+      memoryUsed.length > 0
+        ? markdownList(memoryUsed.map(formatMemoryReference).map(sanitizeSingleLine), { redaction: redactionConfig })
+        : null,
+      memoryUsed.length > 0 ? "" : null,
       "## Proposed Fix",
       proposedFix.summary ? compactText(redactText(proposedFix.summary, redactionConfig), 700) : "No proposed fix summary provided.",
       "",
@@ -606,7 +617,7 @@ export class ExecutionAgent {
     const results = [];
 
     for (const item of items) {
-      const result = await this.executeItemSafely(
+      const executionResult = await this.executeItemSafely(
         item,
         {
           implementationPrompt,
@@ -615,39 +626,49 @@ export class ExecutionAgent {
         executionMode,
         analysisByTicket
       );
+      const result = { ...executionResult, memoryUsed: item.decision.memory_used ?? [] };
       results.push(result);
 
-      await this.ticketMemoryAdapter.upsertRecords([
-        {
-          ticket_key: result.ticketKey,
-          project_key: result.projectKey,
-          product_target: result.productTarget,
-          repo_target: result.repoTarget,
-          status_decision: item.decision.status_decision,
-          confidence: item.decision.confidence,
-          short_reason: result.reason,
-          implementation_hint: item.decision.implementation_hint ?? "",
-          branch_name: result.branchName,
-          pr_url: result.pullRequestUrl,
-          last_outcome: result.status,
-          recheck_conditions: item.decision.recheck_conditions ?? []
-        }
-      ]);
+      const changedFiles = result.committedPaths ?? result.changedFiles ?? [];
+      const ticketRecord = {
+        ticket_key: result.ticketKey,
+        project_key: result.projectKey,
+        product_target: result.productTarget,
+        repo_target: result.repoTarget,
+        status_decision: item.decision.status_decision,
+        confidence: item.decision.confidence,
+        short_reason: result.reason,
+        implementation_hint: item.decision.implementation_hint ?? "",
+        branch_name: result.branchName,
+        pr_url: result.pullRequestUrl,
+        last_outcome: result.status,
+        recheck_conditions: item.decision.recheck_conditions ?? [],
+        pr_id: result.pullRequestId,
+        ...(result.pullRequestUrl && changedFiles.length > 0 ? { changed_files: changedFiles } : {})
+      };
+      await this.ticketMemoryAdapter.upsertRecords([ticketRecord]);
 
       try {
-        const insight = buildExecutionInsight(
-          item.ticket,
-          item.decision,
-          result,
-          this.securityConfig?.redaction
-        );
+        // Mock execution opens imaginary pull requests: they must not become shared memories.
+        const insight =
+          executionMode === "dry-run-mock"
+            ? null
+            : buildExecutionInsight(item.ticket, item.decision, result, this.securityConfig?.redaction);
         if (insight) {
-          await this.semanticMemoryAdapter?.captureExecutionInsight?.(insight);
+          const note = await this.semanticMemoryAdapter?.captureExecutionInsight?.(insight);
+          if (note?.id) {
+            await this.ticketMemoryAdapter.upsertRecords([
+              {
+                ...ticketRecord,
+                memory_episode_ids: appendEpisode(item.decision.memory_episode_ids, note.id)
+              }
+            ]);
+          }
         }
       } catch (error) {
         this.logger?.debug("Semantic memory execution capture skipped", {
           ticketKey: item.ticket?.key ?? result.ticketKey,
-          error: error.message
+          error: error.toolCode ?? error.message
         });
       }
 
@@ -664,7 +685,7 @@ export class ExecutionAgent {
   }
 
   async executeItemSafely(item, prompts, executionMode, analysisByTicket) {
-    const state = { branchName: "" };
+    const state = { branchName: "", worktreeClaim: null };
     try {
       return await this.executeItem(item, prompts, executionMode, analysisByTicket, state);
     } catch (error) {
@@ -682,7 +703,9 @@ export class ExecutionAgent {
         return this.service.buildPlannedResult(scopedTicket, "failed", reason);
       }
 
-      return this.finishWithoutPullRequest(scopedTicket, state, executionMode, "failed", reason);
+      return await this.finishWithoutPullRequest(scopedTicket, state, executionMode, "failed", reason);
+    } finally {
+      await this.worktreeClaims.release(state.worktreeClaim);
     }
   }
 
@@ -728,6 +751,18 @@ export class ExecutionAgent {
         "blocked",
         `path policy denies all changes: no allowedPathPrefixesByRepo entry for ${scopedTicket.repoTarget}`
       );
+    }
+
+    if (executionMode === "real") {
+      state.worktreeClaim = await this.worktreeClaims.acquire(
+        buildWorktreeKey({
+          workspaceRoot: this.resolveWorkspaceRoot(),
+          repoTarget: scopedTicket.repoTarget
+        })
+      );
+      if (!state.worktreeClaim.acquired) {
+        return this.service.buildPlannedResult(scopedTicket, "blocked", state.worktreeClaim.reason);
+      }
     }
 
     await this.checkoutBaseBranch(scopedTicket, executionMode);
@@ -792,7 +827,8 @@ export class ExecutionAgent {
         scopedTicket,
         analysisArtifact,
         implementationExtras,
-        diagnostics
+        diagnostics,
+        memoryUsed: decision.memory_used
       })
     };
 
@@ -882,6 +918,7 @@ export class ExecutionAgent {
           analysisArtifact,
           implementationExtras,
           diagnostics,
+          memoryUsed: decision.memory_used,
           diffStat: diffExtras.diffStat
         })
       };
@@ -962,6 +999,7 @@ export class ExecutionAgent {
       {
         ...implementationExtras,
         ...diffExtras,
+        ...(commitResult?.committedPaths ? { committedPaths: commitResult.committedPaths } : {}),
         ...ticketCommentExtras
       }
     );

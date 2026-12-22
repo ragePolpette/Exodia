@@ -16,6 +16,7 @@ import { ImplementationArtifactStore } from "../agent-runtime/implementation-art
 import { FileMemoryStore } from "../memory/file-memory-store.js";
 import { renderFinalReport } from "../reporting/render-final-report.js";
 import { redactText } from "../security/redaction.js";
+import { TicketMapper } from "../targeting/ticket-mapper.js";
 import { renderTriageReport } from "../triage/render-triage-report.js";
 import { TicketWorkflowStore } from "./ticket-workflow-store.js";
 
@@ -211,7 +212,14 @@ export async function runHarness({
   try {
     assertMode(mode);
     logger.info("Harness run started", { mode, dryRun, configPath: config.configPath });
-    const { adapters, agentRuntime, ticketMemoryAdapter, kinds, mcpClient } = buildAdapters({ config, logger });
+    for (const notice of config.deprecations ?? []) {
+      logger.warn(notice);
+    }
+    const { adapters, agentRuntime, ticketMemoryAdapter, kinds, mcpClient } = buildAdapters({
+      config,
+      logger,
+      runId: localRunId
+    });
     const analysisArtifactStore = new AnalysisArtifactStore(new FileMemoryStore(config.agentRuntime.artifactFile));
     const implementationArtifactStore = new ImplementationArtifactStore(
       new FileMemoryStore(config.agentRuntime.implementationArtifactFile)
@@ -222,7 +230,6 @@ export async function runHarness({
     progress.workflowStore = workflowStore;
     const {
       jira: jiraAdapter,
-      llmContext: contextAdapter,
       llmMemory: semanticMemoryAdapter,
       llmSqlDb: sqlDbAdapter,
       bitbucket: bitbucketAdapter
@@ -244,7 +251,7 @@ export async function runHarness({
     logger.info("Adapter modes selected", kinds);
 
     const triageAgent = new TriageAgent({
-      contextAdapter,
+      ticketMapper: new TicketMapper({ targeting: config.targeting }),
       ticketMemoryAdapter,
       semanticMemoryAdapter,
       sqlDbAdapter,
@@ -344,7 +351,8 @@ export async function runHarness({
       )
       .map((decision) => ({
         decision,
-        ticket: tickets.find((ticket) => ticket.key === decision.ticket_key)
+        ticket: tickets.find((ticket) => ticket.key === decision.ticket_key),
+        memoryRecall: triageAgent.getRecall(decision.ticket_key)
       }))
       .filter((item) => item.ticket);
     const approvalGate = await applyCandidateApprovalGate({
@@ -461,6 +469,11 @@ export async function runHarness({
     );
     logger.debug("Run recorded in sql-db adapter", runRecord);
 
+    const memoryUsage = semanticMemoryAdapter.getUsage();
+    if (memoryUsage.failures > 0) {
+      logger.warn("Semantic memory had failures during the run", memoryUsage);
+    }
+
     const triageCounts = countBy(triage, "status_decision");
     const verificationCounts = countBy(verification, "status");
     const executionCounts = countBy(execution, "status");
@@ -528,6 +541,7 @@ export async function runHarness({
       executionCounts,
       auditTrail,
       resumeStats,
+      memory: memoryUsage,
       memoryFile: config.memory.filePath,
       triageReport: renderTriageReport({
         mode,
@@ -599,6 +613,7 @@ export async function runHarness({
         executionCounts,
         interactionStats: summary.interactionStats,
         workflow: workflowSnapshot,
+        memory: memoryUsage,
         resumeStats,
         auditTrail
       }

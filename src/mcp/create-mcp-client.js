@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { buildRuntimeProcessEnv, terminateProcessTree } from "../agent-runtime/runtime-process-policy.js";
+import { normalizeServerAlias } from "./server-registry.js";
 
 export const defaultRetryableActions = Object.freeze([
   "searchTicketsByJql",
@@ -8,8 +9,9 @@ export const defaultRetryableActions = Object.freeze([
   "listTicketComments",
   "listThreadReplies",
   "findOpenPullRequest",
-  "mapTicketToCodebase",
-  "listTicketMemoryRecords",
+  "recall",
+  "digest",
+  "forFiles",
   "runDiagnosticQuery"
 ]);
 
@@ -20,10 +22,44 @@ function createClientError(code, message, cause) {
   return error;
 }
 
+// The tool answered and refused: retrying or treating the server as unreachable would be wrong.
+function createToolError(request, { code = "", message = "" }) {
+  const error = createClientError(
+    "MCP_TOOL_ERROR",
+    `${request.server}.${request.action} failed: ${message || code || "unknown error"}`
+  );
+  error.toolCode = code || "tool_error";
+  return error;
+}
+
+function parseBridgeError(stderr) {
+  const line = stderr.trim().split(/\r?\n/).at(-1) ?? "";
+  try {
+    const parsed = JSON.parse(line)?.error;
+    return typeof parsed?.message === "string" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 function delay(timeout) {
   return new Promise((resolve) => {
     setTimeout(resolve, timeout);
   });
+}
+
+// llm_memory and llm-memory name the same server, so an allowlist written either way applies.
+function assertActionAllowed(allowedActionsByServer, server, action) {
+  const alias = normalizeServerAlias(server);
+  const allowed = Object.entries(allowedActionsByServer ?? {})
+    .filter(([name]) => normalizeServerAlias(name) === alias)
+    .flatMap(([, actions]) => (Array.isArray(actions) ? actions : []));
+  if (allowed.length > 0 && !allowed.includes(action)) {
+    throw createClientError(
+      "MCP_ACTION_NOT_ALLOWED",
+      `MCP action ${server}.${action} is not allowed by bridge policy`
+    );
+  }
 }
 
 class FixtureMcpClient {
@@ -35,14 +71,7 @@ class FixtureMcpClient {
   }
 
   assertAllowed(server, action) {
-    const allowed = this.allowedActionsByServer?.[server];
-    if (!Array.isArray(allowed) || allowed.length === 0) {
-      return;
-    }
-
-    if (!allowed.includes(action)) {
-      throw new Error(`MCP action ${server}.${action} is not allowed by bridge policy`);
-    }
+    assertActionAllowed(this.allowedActionsByServer, server, action);
   }
 
   async loadFixtures() {
@@ -70,7 +99,12 @@ class FixtureMcpClient {
       throw createClientError("MCP_FIXTURE_MISSING", `Missing MCP fixture response for ${key}`);
     }
 
-    return fixtures[key];
+    const response = fixtures[key];
+    if (response?.isError) {
+      throw createToolError({ server, action }, response.error ?? {});
+    }
+
+    return response;
   }
 }
 
@@ -105,14 +139,7 @@ class ExternalCommandMcpClient {
   }
 
   assertAllowed(server, action) {
-    const allowed = this.allowedActionsByServer?.[server];
-    if (!Array.isArray(allowed) || allowed.length === 0) {
-      return;
-    }
-
-    if (!allowed.includes(action)) {
-      throw new Error(`MCP action ${server}.${action} is not allowed by bridge policy`);
-    }
+    assertActionAllowed(this.allowedActionsByServer, server, action);
   }
 
   async request(request) {
@@ -173,7 +200,15 @@ class ExternalCommandMcpClient {
       child.on("close", (code) => {
         clearTimeout(timeoutHandle);
         if (code !== 0) {
-          reject(createClientError("MCP_BRIDGE_FAILED", `MCP bridge failed (${code}): ${stderr || stdout}`));
+          const bridgeError = parseBridgeError(stderr);
+          reject(
+            bridgeError?.type === "tool"
+              ? createToolError(request, bridgeError)
+              : createClientError(
+                  "MCP_BRIDGE_FAILED",
+                  `MCP bridge failed (${code}): ${bridgeError?.message ?? (stderr || stdout)}`
+                )
+          );
           return;
         }
 

@@ -49,6 +49,7 @@ export class McpBitbucketAdapter {
     client,
     server = "llm_bitbucket_mcp",
     repository = "",
+    repositoryId = "",
     project = "",
     workspaceRoot = "",
     ...options
@@ -58,6 +59,7 @@ export class McpBitbucketAdapter {
     this.client = client;
     this.server = server;
     this.repository = repository;
+    this.repositoryId = repositoryId;
     this.project = project;
     this.workspaceRoot = workspaceRoot;
     this.options = options;
@@ -164,6 +166,7 @@ export class McpBitbucketAdapter {
       action: this.resolveOperation("openPullRequest", "openPullRequest"),
       payload: {
         repository: this.repository,
+        repositoryId: this.repositoryId,
         project: this.project,
         sourceBranch: branchName,
         targetBranch: this.baseBranch,
@@ -193,6 +196,7 @@ export class McpBitbucketAdapter {
       action,
       payload: {
         repository: this.repository,
+        repositoryId: this.repositoryId,
         project: this.project,
         sourceBranch: branchName,
         targetBranch: this.baseBranch,

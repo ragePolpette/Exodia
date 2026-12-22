@@ -1,6 +1,8 @@
 import { loadPrompt } from "../prompts/load-prompt.js";
-import { createMemoryRecord } from "../contracts/memory-record.js";
+import { appendEpisode, createMemoryRecord } from "../contracts/memory-record.js";
+import { emptyRecall, summarizeRecall } from "../memory/memory-recall.js";
 import { buildTriageInsight } from "../memory/semantic-insights.js";
+import { extractPathHints } from "../targeting/path-hints.js";
 import { TriageService } from "../triage/triage-service.js";
 import { buildInteractionMarkers } from "../interaction/interaction-contracts.js";
 import { AgentPromptContextBuilder } from "../agent-runtime/agent-prompt-context.js";
@@ -11,13 +13,15 @@ import {
   mostConservativeFeasibility
 } from "../targeting/target-policy.js";
 
+const phasesUsingRecall = ["analysis", "audit", "implementation"];
+
 export function isClarificationBlocker(blocker) {
   return Boolean(blocker && typeof blocker === "object" && blocker.type === "needs_clarification");
 }
 
 export class TriageAgent {
   constructor({
-    contextAdapter,
+    ticketMapper,
     ticketMemoryAdapter,
     semanticMemoryAdapter,
     sqlDbAdapter,
@@ -28,7 +32,7 @@ export class TriageAgent {
     securityConfig,
     runtimePromptConfig
   }) {
-    this.contextAdapter = contextAdapter;
+    this.ticketMapper = ticketMapper;
     this.ticketMemoryAdapter = ticketMemoryAdapter;
     this.semanticMemoryAdapter = semanticMemoryAdapter;
     this.sqlDbAdapter = sqlDbAdapter;
@@ -40,6 +44,7 @@ export class TriageAgent {
     this.promptContextBuilder = new AgentPromptContextBuilder(runtimePromptConfig ?? {});
     this.targetPolicy = buildTargetPolicy(runtimePromptConfig ?? {});
     this.service = new TriageService();
+    this.recallByTicket = new Map();
   }
 
   async preparePromptContext() {
@@ -164,13 +169,36 @@ export class TriageAgent {
     return [...new Set(missing)];
   }
 
+  getRecall(ticketKey) {
+    return this.recallByTicket.get(ticketKey) ?? emptyRecall("skipped");
+  }
+
+  async recallMemory(ticket, mapping) {
+    const consumed = phasesUsingRecall.some((phase) => this.agentRuntime?.isPhaseEnabled(phase));
+    if (!consumed || !this.semanticMemoryAdapter?.recallForTicket) {
+      return this.getRecall(ticket.key);
+    }
+
+    const recall = await this.semanticMemoryAdapter.recallForTicket(ticket, {
+      paths: extractPathHints([
+        ...(mapping.hints ?? []),
+        mapping.implementationHint,
+        ticket.summary,
+        ticket.description
+      ])
+    });
+    this.recallByTicket.set(ticket.key, recall);
+    return recall;
+  }
+
   buildAnalysisInput(ticket, mapping, existingRecord, prompt) {
     return {
       prompt,
       ticket,
       mapping,
       memory: {
-        existingRecord: existingRecord ?? null
+        existingRecord: existingRecord ?? null,
+        recall: this.getRecall(ticket.key)
       },
       humanClarifications: ticket.humanClarifications ?? [],
       missingInformation: this.collectMissingInformation(ticket, mapping)
@@ -370,11 +398,12 @@ export class TriageAgent {
       const diagnostics = await this.maybeRunDiagnostics(ticket);
       const baselineMapping = this.applyHumanClarifications(
         this.applyDiagnostics(
-          await this.contextAdapter.mapTicketToCodebase(ticket),
+          this.ticketMapper.mapTicketToCodebase(ticket),
           diagnostics
         ),
         ticket
       );
+      const recall = await this.recallMemory(ticket, baselineMapping);
       const analysis = await this.analyzeTicket(
         ticket,
         baselineMapping,
@@ -422,18 +451,22 @@ export class TriageAgent {
       }
 
       decision = this.interactionService?.enrichDecisionWithClarification(decision, ticket) ?? decision;
+      decision = { ...decision, memory_used: summarizeRecall(recall) };
       decisions.push(decision);
       memoryByTicket.set(ticket.key, createMemoryRecord(decision));
 
       try {
         const insight = buildTriageInsight(ticket, mapping, decision, this.securityConfig?.redaction);
         if (insight) {
-          await this.semanticMemoryAdapter?.captureTriageInsight?.(insight);
+          const note = await this.semanticMemoryAdapter?.captureTriageInsight?.(insight);
+          if (note?.id) {
+            decision.memory_episode_ids = appendEpisode(existingRecord?.memory_episode_ids, note.id);
+          }
         }
       } catch (error) {
         this.logger?.debug("Semantic memory triage capture skipped", {
           ticketKey: ticket.key,
-          error: error.message
+          error: error.toolCode ?? error.message
         });
       }
     }

@@ -3,9 +3,12 @@ import path from "node:path";
 
 const STANDARD_EXAMPLE_FIELD_POLICIES = [
   { path: "adapters.jira.mcp.cloudId", allowedLiterals: [""], allowedPrefixes: ["your-"] },
-  { path: "adapters.llmContext.mcp.workspaceRoot", allowedLiterals: [""], allowedPrefixes: ["C:\\path\\to\\your\\workspace"] },
+  { path: "adapters.llmMemory.mcp.projectId", allowedLiterals: ["", "exodia"], allowedPrefixes: ["your-"] },
   { path: "adapters.llmMemory.mcp.namespace", allowedLiterals: [""], allowedPrefixes: ["your-"] },
   { path: "adapters.llmSqlDb.mcp.namespace", allowedLiterals: [""], allowedPrefixes: ["your-"] },
+  { path: "adapters.llmSqlDb.mcp.targets.prod.targetId", allowedLiterals: [""], allowedPrefixes: ["your-"] },
+  { path: "adapters.llmSqlDb.mcp.targets.dev.targetId", allowedLiterals: [""], allowedPrefixes: ["your-"] },
+  { path: "adapters.llmSqlDb.mcp.operations.recordRun.targetId", allowedLiterals: [""], allowedPrefixes: ["your-"] },
   { path: "adapters.bitbucket.mcp.repository", allowedLiterals: [""], allowedPrefixes: ["your-"] },
   { path: "adapters.bitbucket.mcp.project", allowedLiterals: [""], allowedLiteralsCaseSensitive: ["YOUR_PROJECT"] },
   { path: "adapters.bitbucket.mcp.workspaceRoot", allowedLiterals: [""], allowedPrefixes: ["C:\\path\\to\\your\\workspace"] },

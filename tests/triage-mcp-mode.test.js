@@ -27,16 +27,6 @@ test("triage works in mcp mode through the configured bridge client", async () =
           jql: "project = GEN"
         }
       },
-      llmContext: {
-        kind: "mcp",
-        mock: {
-          mappingSource: "ticket.contextMapping"
-        },
-        mcp: {
-          server: "llm-context",
-          workspaceRoot: "C:\\path\\to\\your\\workspace"
-        }
-      },
       llmMemory: {
         kind: "mcp",
         mock: {
@@ -99,18 +89,8 @@ test("triage works in mcp mode through the configured bridge client", async () =
             }
           ]
         },
-        "llm-context.mapTicketToCodebase": {
-          "repoTarget": "core-app",
-          "area": "core-platform",
-          "inScope": true,
-          "feasibility": "feasible",
-          "confidence": 0.88,
-          "implementationHint": "Inspect core platform code"
-        },
-        "llm-memory.captureInferenceMemory": {
-          "stored": true,
-          "source": "fixture"
-        }
+        "llm-memory.ensureProject": { projectId: "exodia-harness", created: false },
+        "llm-memory.recordNote": { stored: true, source: "fixture", id: "note-1" }
       },
       command: "",
       args: []
@@ -127,11 +107,13 @@ test("triage works in mcp mode through the configured bridge client", async () =
   });
 
   assert.equal(summary.adapterKinds.jira, "mcp");
-  assert.equal(summary.adapterKinds.llmContext, "mcp");
   assert.equal(summary.adapterKinds.llmMemory, "mcp");
   assert.equal(summary.triage.length, 1);
   assert.equal(summary.triage[0].status_decision, "feasible");
   assert.equal(summary.resumeStats.memoryRecordsAfter, 1);
+  assert.equal(summary.memory.notes, 1);
+  assert.equal(summary.memory.failures, 0);
+  assert.equal(summary.memory.degraded, false);
 });
 
 test("triage mcp mode supports Jira filter-based lookup through bridge translation", async () => {
@@ -153,16 +135,6 @@ test("triage mcp mode supports Jira filter-based lookup through bridge translati
         mcp: {
           server: "jira-official",
           filterId: "12345"
-        }
-      },
-      llmContext: {
-        kind: "mcp",
-        mock: {
-          mappingSource: "ticket.contextMapping"
-        },
-        mcp: {
-          server: "llm-context",
-          workspaceRoot: "C:\\path\\to\\your\\workspace"
         }
       },
       llmMemory: {
@@ -212,18 +184,8 @@ test("triage mcp mode supports Jira filter-based lookup through bridge translati
             }
           ]
         },
-        "llm-context.mapTicketToCodebase": {
-          "repoTarget": "core-app",
-          "area": "core-platform",
-          "inScope": true,
-          "feasibility": "feasible",
-          "confidence": 0.88,
-          "implementationHint": "Inspect core platform code"
-        },
-        "llm-memory.captureInferenceMemory": {
-          "stored": true,
-          "source": "fixture"
-        }
+        "llm-memory.ensureProject": { projectId: "exodia-harness", created: false },
+        "llm-memory.recordNote": { stored: true, source: "fixture", id: "note-1" }
       },
       command: "",
       args: []

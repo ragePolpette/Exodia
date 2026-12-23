@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { findTargetPolicyProblems } from "../execution/execution-service.js";
 import { looksLikeAccount, looksLikeAccountId } from "../interaction/interaction-contracts.js";
 import { assertRemoteRepository } from "../mcp/git-worktree.js";
-import { runGit } from "../process/run-git.js";
+import { assertGitVersion, runGit } from "../process/run-git.js";
 import { fail, pass, warn } from "./check-result.js";
 
 const exodiaRepositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -25,9 +25,11 @@ export function resolveTargetRoot({ execution, agentRuntime, adapters }) {
 
 export async function checkGit() {
   try {
-    return pass("git", await runGit(process.cwd(), ["--version"]));
+    const version = await runGit(process.cwd(), ["--version"]);
+    assertGitVersion(version);
+    return pass("git", version);
   } catch (error) {
-    return fail("git", `git is not available: ${error.message}`);
+    return fail("git", error.message);
   }
 }
 

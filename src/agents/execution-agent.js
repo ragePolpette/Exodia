@@ -1,4 +1,5 @@
 import { loadPrompt } from "../prompts/load-prompt.js";
+import { assertGitVersion, runGit } from "../process/run-git.js";
 import { ExecutionService } from "../execution/execution-service.js";
 import { appendEpisode } from "../contracts/memory-record.js";
 import { formatMemoryReference } from "../memory/memory-recall.js";
@@ -702,12 +703,16 @@ export class ExecutionAgent {
   /** Checks every execution policy and returns the mode they allow. */
   async resolvePolicy() {
     await this.bitbucketAdapter.assertNoMergePolicy();
-    return this.service.resolveMode({
+    const policy = this.service.resolveMode({
       executionConfig: this.executionConfig,
       verificationConfig: this.verificationService.config,
       bitbucketKind: this.bitbucketAdapter.kind,
       bitbucketAdapter: this.bitbucketAdapter
     });
+    if (policy.mode === "real") {
+      assertGitVersion(await runGit(process.cwd(), ["--version"]));
+    }
+    return policy;
   }
 
   async run(items) {

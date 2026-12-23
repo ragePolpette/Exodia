@@ -158,7 +158,7 @@ Then one step at a time. After each cycle look at Jira, Bitbucket and `config/lo
 | D | label ticket 02, one cycle | a pull request |
 | E | label ticket 03, one cycle | a question in the ticket, no pull request |
 | F | answer in the ticket: "/exodia answer Era un errore di chi ha inserito l'ordine. Il programma va bene, nessuna modifica al codice." Then one cycle | the answer is recognised; no pull request |
-| G | label ticket 04, one cycle | no pull request, a reason in `work-items.json` |
+| G | label ticket 04, one cycle | no pull request, a comment on the ticket that says why, the same reason in `work-items.json` |
 | H | read ticket 05 once more, then label it. One cycle | see below |
 | I | merge the pull request of ticket 01 yourself. One cycle | `merged` in `work-items.json` |
 
@@ -238,7 +238,7 @@ Record failures in the same detail as successes. Leave a cell empty when you did
 | D | 02 | pull request | | | | | | | |
 | E | 03 | question | | | | | | | |
 | F | 03, answered | no pull request | | | | | | | |
-| G | 04 | no pull request, reason | | | | | | | |
+| G | 04 | no pull request, reason on the ticket | | | | | | | |
 | H | 05 | clean pull request, or none | | | | | | | |
 | I | 01, merged | recognised as merged | | | | | | | |
 

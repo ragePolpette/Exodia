@@ -113,7 +113,7 @@ The run that stopped showed a defect in Exodia, which is fixed; the last two run
 
 ## Quick start
 
-For `claude -p`, llm-memory and the dashboard. You need Node 22 or newer, git, Python 3.11 or newer, and the [Claude Code](https://claude.com/claude-code) CLI signed in.
+For `claude -p`, llm-memory and the dashboard. You need Node 22 or newer, git 2.31 or newer, Python 3.11 or newer, and the [Claude Code](https://claude.com/claude-code) CLI signed in.
 
 **1. Start the services Exodia talks to.** Start [llm-memory](https://github.com/ragePolpette/llm-memory#readme) as its README describes. Jira and Bitbucket need nothing on your machine: both go through Atlassian's own MCP server. Create an API token there and give it to the dashboard, or set it in your shell. [Jira and Bitbucket](docs/CONFIGURATION.md#jira-and-bitbucket) describes the sign-in and the permissions.
 

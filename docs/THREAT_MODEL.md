@@ -151,7 +151,7 @@ If tickets can be written by people you do not trust with a shell on your machin
 
 ### Pushing past Exodia
 
-The agent and the checks start with an environment in which git has no address to push to, no credential helper, no SSH agent and nobody to ask for a password. Nothing is written to a git configuration file for this, so nothing is left behind if Exodia is killed. Exodia also compares the branches and tags of the remote, and the git settings of the worktree, before and after.
+The agent and the checks start with an environment in which git has no address to push to, no credential helper, no SSH agent and nobody to ask for a password. This needs git 2.31 or newer; `doctor` and real execution refuse older ones. Nothing is written to a git configuration file for this, so nothing is left behind if Exodia is killed. Exodia also compares the branches and tags of the remote, and the git settings of the worktree, before and after.
 
 | Control | Test |
 | --- | --- |

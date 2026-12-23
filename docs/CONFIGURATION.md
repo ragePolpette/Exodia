@@ -283,7 +283,7 @@ Under `agentRuntime.providers["claude-code"]`:
 | `verification.allowNoChecks` | `false` | `true` lets real execution work without any of these commands |
 | `verification.preflightTimeoutMs` | `300000` | time limit of one command |
 | `verification.preflightMaxBufferBytes` | `10485760` | output limit of one command |
-| `verification.envPassthrough` | `[]` | additional variables for these commands |
+| `verification.envPassthrough` | `[]` | additional variables for these commands; what signs git in is never passed on |
 | `verification.diffGate.maxFiles` | `25` | largest number of changed files |
 | `verification.diffGate.maxChangedLines` | `1000` | largest number of changed lines |
 | `verification.allowDeletedTestFiles` | `false` | `true` publishes a change that deletes a test file; the pull request then says so first. Otherwise the ticket goes to a person |
@@ -292,6 +292,8 @@ Under `agentRuntime.providers["claude-code"]`:
 | `verification.secretScan.enabled` | `true` | look for passwords and keys in the lines a change adds; a finding stops the ticket and nothing is committed |
 | `verification.secretScan.allowedValues` | `[]` | exact values that are harmless, such as the example keys in the documentation of a provider |
 | `verification.sensitiveScan.enabled` | `false` | also scan whole files of the target for forbidden text |
+
+The agent and these commands cannot sign in with git. A check that fetches a dependency from a private git repository fails: install it in the worktree beforehand.
 
 The second scan, `sensitiveScan`, was written for this repository, so its defaults expect Exodia's own example files. To use it on another repository, set `includePaths` to your folders and `exampleFiles` to at least one file that exists there, for example `[{ "path": "package.json" }]`. `forbiddenLiteralPatterns` and `forbiddenRegexPatterns` add your own rules.
 

@@ -12,6 +12,7 @@ import { renderDoctorReport, runDoctor } from "../src/doctor/doctor-service.js";
 import { requiredToolsByAdapter } from "../src/doctor/mcp-checks.js";
 import { checkExecutionPolicies, checkWorkspace } from "../src/doctor/workspace-checks.js";
 import { ExecutionService } from "../src/execution/execution-service.js";
+import { assertGitVersion } from "../src/process/run-git.js";
 import { listServerTools } from "../src/mcp/list-server-tools.js";
 import { withRunLock } from "../src/scheduling/run-lock.js";
 import { atlassianSchemas, startFakeAtlassian } from "./helpers/fake-atlassian.js";
@@ -331,4 +332,13 @@ test("the doctor says when git does not know who commits", async (t) => {
   assert.equal(find(await runDoctor(config), "git:identity")[0].status, "warn");
   const real = { ...config, execution: { ...config.execution, dryRun: false } };
   assert.match(find(await runDoctor(real), "git:identity").find(({ status }) => status === "fail").detail, /does not know who commits/);
+});
+
+test("a git that would ignore the block of pushes is refused", () => {
+  for (const version of ["git version 2.30.2", "git version 1.99.0", "something else"]) {
+    assert.throws(() => assertGitVersion(version), /git 2\.31 or later is required/);
+  }
+  for (const version of ["git version 2.31.0", "git version 2.43.0.windows.1", "git version 3.0.0"]) {
+    assert.doesNotThrow(() => assertGitVersion(version));
+  }
 });

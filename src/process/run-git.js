@@ -69,6 +69,14 @@ export async function runGit(cwd, args, { raw = false, hooks = false, env = buil
   }
 }
 
+/** Older versions ignore the settings that keep the agent and the checks from pushing, and say nothing. */
+export function assertGitVersion(description) {
+  const [, major, minor] = (/(\d+)\.(\d+)/.exec(description) ?? []).map(Number);
+  if (!(major > 2 || (major === 2 && minor >= 31))) {
+    throw new Error(`${description} is too old: git 2.31 or later is required`);
+  }
+}
+
 export function normalizeGitPath(value) {
   return `${value ?? ""}`.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+/g, "/");
 }

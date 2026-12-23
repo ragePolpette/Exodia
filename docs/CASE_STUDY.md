@@ -54,6 +54,8 @@ By ticket:
 | SHOP-2 | 0.454 USD | 0.411 USD | 0.511 USD | 0.423 USD |
 | SHOP-3 | 0.430 USD | 0.432 USD | 0.341 USD | 0.319 USD |
 
+These runs made two analyses for each ticket. Exodia makes one since then; the runs have not been repeated.
+
 About a quarter of the cost was for writing code. The rest was for understanding the problem, questioning the plan and checking the result.
 
 ## What the agent did

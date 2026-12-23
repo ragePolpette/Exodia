@@ -38,7 +38,7 @@ Anybody who can write a ticket can write instructions for the agent in it. Exodi
 - An agent that has been talked into a subtle, harmful change *inside* an allowed path passes the path check. The tests, the verifier call and, above all, the person who reviews the pull request must catch it. Do not merge without reading.
 - The secret scan and the redaction of the pull request description find known formats, and values that look random behind a name such as "password". They do not find every secret: one that is split, encoded or looks like a word passes.
 - The text of the ticket and the code the agent reads go to your model provider.
-- The rules in the configuration can mark a ticket as low confidence. An analysis that reads the code can clear that doubt without a person, unless `workflow.humanApprovalPolicy` is `on_low_confidence` or `always`.
+- The rules in the configuration can mark a ticket as low confidence. The analysis, which reads the code, can clear that doubt without a person, unless `workflow.humanApprovalPolicy` is `on_low_confidence` or `always`.
 
 ## 2. Somebody who comments
 

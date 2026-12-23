@@ -18,7 +18,7 @@ function apiError(status, result, costUsd = 0) {
 test("a ticket that exceeds the run budget waits, lets others go first and is given up in the end", async (t) => {
   const project = await createUnattendedProject(t, { tickets: twoTickets });
   project.config.agentRuntime.budget = { maxUsdPerRun: 1 };
-  await project.claude.setScenario({ phases: { analysis: { output: phaseOutputs.analysis, costUsd: 0.6 } } });
+  await project.claude.setScenario({ phases: { analysis: { output: phaseOutputs.analysis, costUsd: 1.2 } } });
 
   await project.cycle();
   const first = await project.workItems.get("WEB-1");

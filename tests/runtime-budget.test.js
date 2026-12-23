@@ -75,9 +75,9 @@ test("tickets beyond the run budget are deferred, not remembered, and picked up 
   const second = await runHarness({ configPath });
   assert.deepEqual(second.triage.map((item) => item.status_decision), ["feasible", "feasible"]);
   assert.deepEqual(second.verification.map((item) => item.status), ["approved", "approved"]);
-  assert.equal(second.runtimeUsage.byTicket["GEN-2"].calls, 3);
+  assert.equal(second.runtimeUsage.byTicket["GEN-2"].calls, 2, "one analysis and one audit");
   assert.equal(second.runtimeUsage.byPhase.audit.calls, 2);
-  assert.match(second.finalReport, /- ticket GEN-2: calls=3/);
+  assert.match(second.finalReport, /- ticket GEN-2: calls=2/);
 });
 
 function createExecutionAgent({ agentRuntime, memory, calls }) {
@@ -96,7 +96,7 @@ function createExecutionAgent({ agentRuntime, memory, calls }) {
     ticketMemoryAdapter: { upsertRecords: async (records) => memory.push(...records) },
     sqlDbAdapter: {},
     executionConfig: { enabled: true, dryRun: false, trustLevel: "mcp-write", allowRealPrs: true, workspaceRoot: "workspace" },
-    verificationConfig: { allowedPathPrefixesByRepo: { "public-web": ["src"] } },
+    verificationConfig: { allowNoChecks: true, allowedPathPrefixesByRepo: { "public-web": ["src"] } },
     agentRuntime
   });
 }

@@ -209,6 +209,11 @@ export class VerificationAgent {
       return candidateAnalysis;
     }
 
+    // The answer of this run still holds, unless a person approved the ticket or added something to it.
+    if (item.analysis && normalizeList(item.ticket.humanClarifications).length === 0) {
+      return item.analysis;
+    }
+
     try {
       const analysis = await this.agentRuntime.analyzeTicket({
         prompt: analysisPrompt,

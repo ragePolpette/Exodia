@@ -376,7 +376,8 @@ export async function runHarness({
       .map((decision) => ({
         decision,
         ticket: tickets.find((ticket) => ticket.key === decision.ticket_key),
-        memoryRecall: triageAgent.getRecall(decision.ticket_key)
+        memoryRecall: triageAgent.getRecall(decision.ticket_key),
+        analysis: triageAgent.getAnalysis(decision.ticket_key)
       }))
       .filter((item) => item.ticket);
     const approvalGate = await applyCandidateApprovalGate({

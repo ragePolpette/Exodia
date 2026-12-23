@@ -50,6 +50,7 @@ export class TriageAgent {
     this.targetPolicy = buildTargetPolicy(runtimePromptConfig ?? {});
     this.service = new TriageService();
     this.recallByTicket = new Map();
+    this.analysisByTicket = new Map();
   }
 
   async preparePromptContext() {
@@ -174,6 +175,11 @@ export class TriageAgent {
     return [...new Set(missing)];
   }
 
+  /** What the agent answered about the ticket in this run, or null: it was not asked, or gave no answer. */
+  getAnalysis(ticketKey) {
+    return this.analysisByTicket.get(ticketKey) ?? null;
+  }
+
   getRecall(ticketKey) {
     return this.recallByTicket.get(ticketKey) ?? emptyRecall("skipped");
   }
@@ -226,6 +232,8 @@ export class TriageAgent {
           analysis
         }
       ]);
+
+      this.analysisByTicket.set(ticket.key, analysis);
 
       this.logger?.debug("Agent runtime analysis completed", {
         ticketKey: ticket.key,

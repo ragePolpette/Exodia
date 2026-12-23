@@ -82,6 +82,7 @@ A cycle that is killed during paid work costs its ticket an attempt too, because
 1. **Prepare the worktree** (real execution). Once per run, try to read the pull requests. Then claim it in llm-memory, check that it is clean, and check out the commit at the tip of `origin/<base>`, so that the analysis reads current code. All of this happens before the first paid call.
 2. **Recall.** Related memories, the key memories of the project, and those bound to files the ticket mentions.
 3. **Analysis.** Rules in `targeting.rules` map the ticket to a repository and give a first assessment. The agent then reads the code and returns feasibility, a proposed fix and a plan. A repository it names must exist in the configuration.
+   There is one analysis per ticket. A second one follows only when a person approved the ticket or answered a question about it, or when the first one failed.
 4. **Audit.** A separate agent call challenges the analysis and the plan. It can ask for a refinement, at most `agentRuntime.audit.maxRefinementIterations` times.
 5. **Approval**, optional. `workflow.humanApprovalPolicy` can require a person before any code is written.
 6. **Branch.** `fix/…` or `feat/…` from the base branch.

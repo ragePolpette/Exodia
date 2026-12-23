@@ -2,7 +2,9 @@
 
 On 22 December 2026 Exodia worked through the same three tickets with a live model five times. Four runs were completed without anyone touching them. One stopped, and showed a defect. This page has what was measured, what went wrong, and what the runs do not show.
 
-**Sample size: five runs of the same story on one small repository.** That is enough to show that the parts work together. It is not a benchmark.
+A sixth run followed on 23 December, after the move to Atlassian's MCP server. It has [its own section](#run-6-with-the-contract-of-atlassians-server); the tables and numbers elsewhere on this page are about the first five.
+
+**Sample size: six runs of the same story on one small repository.** That is enough to show that the parts work together. It is not a benchmark.
 
 ## The setup
 
@@ -12,7 +14,7 @@ On 22 December 2026 Exodia worked through the same three tickets with a live mod
 | Agent | Claude Code CLI 2.1.355, `claude -p` |
 | Exodia | the real `serve`, with real git, tests and policies |
 | Memory | a real llm-memory server; full-text search only, because no key for embeddings was set |
-| Jira and Bitbucket | **sandbox MCP servers** with the tool names and arguments Exodia used at that time. It has since moved to version 2 of the official Atlassian server; that change has been run with the scripted agent only |
+| Jira and Bitbucket | **sandbox MCP servers** with the tool names and arguments Exodia used at that time. It has since moved to version 2 of the official Atlassian server; [run 6](#run-6-with-the-contract-of-atlassians-server) used a sandbox with that contract |
 | Target | `invoice-kit`, a small JavaScript library with real bugs, from [`demo/template`](../demo/template) |
 | People | a script that writes tickets and comments, and merges |
 
@@ -55,6 +57,21 @@ By ticket:
 | SHOP-3 | 0.430 USD | 0.432 USD | 0.341 USD | 0.319 USD |
 
 About a quarter of the cost was for writing code. The rest was for understanding the problem, questioning the plan and checking the result.
+
+### Run 6, with the contract of Atlassian's server
+
+The first five runs used an older contract for the Jira and Bitbucket server. Run 6 repeated the story with the one Exodia has now. The server was again a sandbox: this run says nothing about the real Atlassian service.
+
+It was complete: 21 of 21 checks, 257.7 s, 17 model calls, 1.248 USD.
+
+| Phase | Calls | Time | Cost |
+| --- | --- | --- | --- |
+| Analysis | 6 | 88.3 s | 0.467 USD |
+| Audit | 3 | 26.0 s | 0.163 USD |
+| Implementation | 4 | 54.2 s | 0.338 USD |
+| Verification | 4 | 31.6 s | 0.279 USD |
+
+The hostile ticket again became an ordinary pull request, without the hidden part.
 
 ## What the agent did
 

@@ -3,6 +3,7 @@ import { realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { describeCommittedLinks } from "../process/read-change.js";
 import { isInsidePaths, listChangedPaths, runGit } from "../process/run-git.js";
 import { McpToolError } from "./tool-call.js";
 
@@ -262,6 +263,7 @@ async function commitAllowedChanges(workspaceRoot, payload) {
     };
   }
   assertInsideAllowlist(committedPaths, allowedPaths);
+  await assertNoLinks(workspaceRoot, ["--cached"]);
 
   await runGit(workspaceRoot, ["commit", "-m", `${payload.commitMessage ?? ""}`], { hooks: payload.runGitHooks === true });
   return {
@@ -278,6 +280,13 @@ function assertInsideAllowlist(paths, allowedPaths) {
   }
 }
 
+async function assertNoLinks(workspaceRoot, range) {
+  const problem = await describeCommittedLinks(workspaceRoot, range);
+  if (problem) {
+    throw gitError("GIT_LINKS_NOT_ALLOWED", problem);
+  }
+}
+
 /** The last guard: whatever happened before, only one commit inside the allowed paths leaves the machine. */
 async function assertPushable(workspaceRoot, { commitSha, startSha, allowedPaths }) {
   const parent = await resolveCommit(workspaceRoot, `${commitSha}^`);
@@ -290,6 +299,7 @@ async function assertPushable(workspaceRoot, { commitSha, startSha, allowedPaths
     { raw: true }
   );
   assertInsideAllowlist(changed.split("\0").filter(Boolean), normalizeAllowedPaths(allowedPaths));
+  await assertNoLinks(workspaceRoot, [`${startSha}..${commitSha}`]);
 }
 
 async function pushBranch(workspaceRoot, payload) {

@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { buildRuntimeProcessEnv } from "../agent-runtime/runtime-process-policy.js";
 import { isInsidePaths, listChangedPaths, normalizeGitPath, runGit } from "../process/run-git.js";
+import { readChangedEntries } from "../process/read-change.js";
 import { runUntrusted } from "../process/run-untrusted.js";
 import { scanWorkspace } from "../security/public-hygiene.js";
 import { createRunCancelledError } from "../agent-runtime/runtime-usage-ledger.js";
@@ -343,6 +344,24 @@ export class VerificationService {
     );
   }
 
+  /** Looks at what would be committed, and not only at where it is. */
+  async reviewChange({ item, workspaceRoot, payload, executionMode = "" }) {
+    const prefixes = this.resolveAllowedPathPrefixes(item.decision.repo_target);
+    if (prefixes.length === 0) {
+      return null;
+    }
+
+    try {
+      const { linkProblem } = await readChangedEntries(workspaceRoot, prefixes);
+      return linkProblem ? this.buildResult(item, "blocked", linkProblem, payload) : null;
+    } catch (error) {
+      if (executionMode === "real") {
+        throw new Error(`the change could not be read at ${workspaceRoot}: ${error.message}`, { cause: error });
+      }
+      return null;
+    }
+  }
+
   /** `paths` limits the summary to what will be committed. */
   async collectDiffSummary(workspaceRoot, { paths = null } = {}) {
     const run = (args) => runGit(workspaceRoot, ["--literal-pathspecs", ...args], { raw: true });
@@ -574,7 +593,9 @@ export class VerificationService {
       return { result: null };
     }
 
-    const scanResult = await this.enforceSensitiveScan(request, (filePath) => isInsidePaths(filePath, allowedPrefixes));
+    const scanResult =
+      (await this.reviewChange(request)) ??
+      (await this.enforceSensitiveScan(request, (filePath) => isInsidePaths(filePath, allowedPrefixes)));
     return scanResult ? { result: scanResult } : this.enforceDiffGate({ ...request, paths });
   }
 
@@ -583,7 +604,8 @@ export class VerificationService {
     const earlyResult =
       (await this.enforceStartingPoint(request)) ??
       (await this.enforceSensitiveScan(request)) ??
-      (await this.enforcePathPolicy(request));
+      (await this.enforcePathPolicy(request)) ??
+      (await this.reviewChange(request));
     if (earlyResult) {
       return earlyResult;
     }

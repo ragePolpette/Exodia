@@ -18,7 +18,7 @@ const unavailableCodes = new Set([
 // One call: too slow, or without a usable answer.
 const outageCodes = new Set(["MCP_BRIDGE_TIMEOUT", "MCP_BRIDGE_INVALID_RESPONSE"]);
 const outageToolCodes = /(?:^|_)(?:timeout|timed_out|unavailable|rate_limited|network|upstream|outcome_unknown|408|429|5\d\d)(?:_|$)/i;
-const ticketGitCodes = new Set(["GIT_PUSH_REJECTED", "GIT_UNEXPECTED_COMMITS", "GIT_PATHS_OUTSIDE_ALLOWLIST"]);
+const ticketGitCodes = new Set(["GIT_PUSH_REJECTED", "GIT_UNEXPECTED_COMMITS", "GIT_PATHS_OUTSIDE_ALLOWLIST", "GIT_LINKS_NOT_ALLOWED"]);
 const pushDeclinedCode = "GIT_PUSH_DECLINED";
 // Answers that come from the configuration: every ticket would get them.
 const configurationToolCodes = new Set(["remote_mismatch", "repository_not_configured", "repository_renamed", "tool_not_allowed"]);

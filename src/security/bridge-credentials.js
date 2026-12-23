@@ -7,10 +7,13 @@ export const bridgeCredentialVariables = Object.freeze([
   "ATLASSIAN_API_TOKEN",
   "ATLASSIAN_SERVICE_ACCOUNT_KEY"
 ]);
+// Git signs in with this one in the container. It stays in the environment, but not in texts.
+const gitCredentialVariable = "BITBUCKET_GIT_TOKEN";
 const hiddenText = "[redacted:secret]";
 const minimumLength = 6;
 
 const held = new Map();
+let gitCredential = "";
 let secrets = [];
 let hiddenValues = [];
 
@@ -25,7 +28,8 @@ export function takeBridgeCredentials(processEnv = process.env, names = bridgeCr
       delete processEnv[name];
     }
   }
-  const values = [...new Set([...held.values()].map((value) => value.trim()))].filter((value) => value.length >= minimumLength);
+  gitCredential = processEnv[gitCredentialVariable] || gitCredential;
+  const values = [...new Set([...held.values(), gitCredential].map((value) => value.trim()))].filter((value) => value.length >= minimumLength);
   const encodedPairs = values.flatMap((user) => values.map((token) => Buffer.from(`${user}:${token}`, "utf8").toString("base64")));
   const longestFirst = (list) => list.sort((left, right) => right.length - left.length);
   hiddenValues = longestFirst([...encodedPairs, ...values]);

@@ -159,7 +159,7 @@ Version 0.1.0, in active development, not published as a package.
 
 - the real Atlassian service. The tool names come from its documentation. Some argument names and the form of the Bitbucket answers are assumptions, because Atlassian does not publish them
 - a real SQL Server
-- Windows or macOS; Windows code paths are covered only by unit tests that ran on Linux
+- macOS, or unattended operation on a real Windows machine; on Windows the tests and the scripted demo run in CI
 - `serve` for hours or days
 - live runs with any provider other than `claude-code`
 

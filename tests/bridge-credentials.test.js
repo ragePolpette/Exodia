@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { createMcpClient } from "../src/mcp/create-mcp-client.js";
+import { hideBridgeCredentials, takeBridgeCredentials } from "../src/security/bridge-credentials.js";
 import { createUnattendedProject } from "./helpers/unattended-project.js";
 
 const cli = fileURLToPath(new URL("../src/cli.js", import.meta.url));
@@ -224,4 +225,11 @@ test("local servers of the registry and answers that contain the token stay clea
   });
   const answer = await client.request({ server: "atlassian", action: "getPullRequest", payload: { workspaceId: "acme", repoId: "web", pullRequestId: 41 } });
   assertClean(JSON.stringify(answer), "an answer");
+});
+
+test("the token git signs in with stays in the environment, but not in texts", () => {
+  const environment = { BITBUCKET_GIT_TOKEN: "git-token-of-this-test" };
+  takeBridgeCredentials(environment, []);
+  assert.equal(environment.BITBUCKET_GIT_TOKEN, "git-token-of-this-test", "Exodia's own git needs it");
+  assert.equal(hideBridgeCredentials("refused for git-token-of-this-test"), "refused for [redacted:secret]");
 });

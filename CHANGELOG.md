@@ -57,6 +57,7 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- The token that git uses in the container, `BITBUCKET_GIT_TOKEN`, is removed from logs, reports, and error messages like the other credentials.
 - Digits inside a path, a file name, an identifier, or a date are no longer taken for a phone number or a tax id.
 - An analysis with the status "blocked" that also called the ticket feasible was taken for a finished plan, and the work went on. It stays blocked now, and nothing more is paid for that ticket.
 - A stopped ticket shows the reason the agent or the gate gave, instead of general texts such as "requirements do not look safely automatable". A failed check is quoted with the end of its output, where the reason is; it used to be the beginning.

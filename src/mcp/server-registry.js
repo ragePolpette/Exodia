@@ -122,6 +122,16 @@ export function resolveServerDefinition(registry, serverName) {
   return registry?.[alternative] ?? null;
 }
 
+/** What to do about a server that is named in the configuration, but not in the registry. */
+export function describeUnknownServer(registry, serverName) {
+  const known = Object.keys(registry ?? {});
+  return [
+    `server "${serverName}" is not in the registry of the MCP bridge (it contains: ${known.join(", ") || "nothing"})`,
+    "correct the name in the configuration, or copy the entry from config/codex.mcp.reference.toml",
+    ...(normalizeServerAlias(serverName) === "atlassian" ? ["it replaces atlassian-rovo-mcp and llm-bitbucket-mcp"] : [])
+  ].join("; ");
+}
+
 /** Same default and `--registry` argument as run-bridge.js. */
 export function resolveRegistryFile(config = {}, cwd = process.cwd()) {
   const args = Array.isArray(config.mcpBridge?.args) ? config.mcpBridge.args : [];

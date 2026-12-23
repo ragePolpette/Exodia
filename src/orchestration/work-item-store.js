@@ -85,15 +85,6 @@ export class WorkItemStore {
     await this.store.saveAll(items);
     return updated;
   }
-
-  /** A cycle that was killed leaves its ticket "running": say what happened instead. */
-  async closeInterrupted() {
-    for (const item of await this.list()) {
-      if (item.status === "running") {
-        await this.update(item.ticketKey, { status: "interrupted", reason: "the process ended during the work" });
-      }
-    }
-  }
 }
 
 function isOpen(item) {

@@ -19,6 +19,9 @@ const unavailableCodes = new Set([
 const outageCodes = new Set(["MCP_BRIDGE_TIMEOUT", "MCP_BRIDGE_INVALID_RESPONSE"]);
 const outageToolCodes = /(?:^|_)(?:timeout|timed_out|unavailable|rate_limited|network|upstream|outcome_unknown|408|429|5\d\d)(?:_|$)/i;
 const ticketGitCodes = new Set(["GIT_PUSH_REJECTED", "GIT_UNEXPECTED_COMMITS", "GIT_PATHS_OUTSIDE_ALLOWLIST"]);
+const pushDeclinedCode = "GIT_PUSH_DECLINED";
+// Answers that come from the configuration: every ticket would get them.
+const configurationToolCodes = new Set(["remote_mismatch", "repository_not_configured", "repository_renamed", "tool_not_allowed"]);
 
 export class McpUnavailableError extends Error {
   constructor(code, message) {
@@ -44,7 +47,7 @@ export function isServiceOutage(error) {
     return true;
   }
   if (error?.code === "MCP_BRIDGE_FAILED") {
-    return !ticketGitCodes.has(error.bridgeCode);
+    return !ticketGitCodes.has(error.bridgeCode) && !isPushDeclined(error);
   }
   return error?.code === "MCP_TOOL_ERROR" && outageToolCodes.test(error.toolCode ?? "");
 }
@@ -52,4 +55,26 @@ export function isServiceOutage(error) {
 /** Git itself refused the commit: trying to publish it again would end the same way. */
 export function isDefinitiveGitRefusal(error) {
   return ticketGitCodes.has(error?.bridgeCode);
+}
+
+/** A rule of the remote refused the push. Only a person can change that, but then it goes through. */
+export function isPushDeclined(error) {
+  return error?.bridgeCode === pushDeclinedCode;
+}
+
+/** The server refused this one commit or pull request, or all of them: one answer does not say which. */
+function mayConcernOneTicket(error) {
+  return (
+    isPushDeclined(error) ||
+    (error?.code === "MCP_TOOL_ERROR" && !isServiceOutage(error) && !configurationToolCodes.has(error.toolCode))
+  );
+}
+
+/**
+ * Whether new tickets would be paid for and then not published either. `errors` are the reasons why
+ * finished work is still not public, one for each ticket. The second refusal shows that the first
+ * one was not about its ticket; anything else concerns every ticket at once.
+ */
+export function isPublishingBlocked(errors) {
+  return errors.length > 1 || errors.some((error) => !mayConcernOneTicket(error));
 }

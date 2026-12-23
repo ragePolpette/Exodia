@@ -197,7 +197,8 @@ Exodia refuses to start with the settings of the servers it used before, and nam
 
 - set `server` to `atlassian` in both adapters, and name the site in `adapters.jira.mcp.cloudId`
 - replace `repository`, `repositoryId` and `project` of the Bitbucket adapter with `workspaceId` and `repoId`
-- move the entries of `mcpBridge.allowedActionsByServer` to one list named `atlassian`
+- move the entries of `mcpBridge.allowedActionsByServer` to one list named `atlassian`, and add the new ones: `config/harness.config.real.example.json` has the complete list
+- write only the `repoId` in `execution.allowedRepositories`, without the workspace
 - replace names of people with account ids, in `followUp.allowedReviewers` and `interaction.allowedResponders`
 
 ## Credentials
@@ -235,7 +236,7 @@ Defaults are in [`src/config/load-config.js`](../src/config/load-config.js), [`s
 | `execution.allowRealPrs` | `false` | required for real pull requests |
 | `execution.allowMerge` | `false` | `true` is refused: Exodia never merges |
 | `execution.baseBranch` | none | branch that work starts from and returns to |
-| `execution.allowedRepositories`, `execution.allowedBaseBranches` | `[]` | when not empty, anything else is refused |
+| `execution.allowedRepositories`, `execution.allowedBaseBranches` | `[]` | when not empty, anything else is refused before a ticket is touched. A repository is named by its `repoId` alone |
 | `execution.workspaceRoot` | none | the clone Exodia works in; the same folder as `agentRuntime.workspaceRoot` |
 | `execution.reuseOpenPullRequests` | `true` | use an open pull request of the same branch instead of a new one |
 | `execution.dryRunImplementation` | `false` | lets `run` and `execute` call the implementation phase in dry-run |
@@ -337,7 +338,7 @@ An approval needs a command at the start of a comment: `/exodia approve` or `/ex
 | `adapters.llmSqlDb.mcp` | off | read-only diagnostics when a ticket asks for them |
 | `mcpBridge.mode` | `fixture` | `external` starts the bridge |
 | `mcpBridge.envPassthrough` | `[]` | variables the MCP servers need; the bridge gets no others |
-| `mcpBridge.allowedActionsByServer` | `{}` | limit the actions per server |
+| `mcpBridge.allowedActionsByServer` | `{}` | limit the actions per server. `doctor` and every run say which action is missing for what they have to do |
 | `mcpBridge.timeoutMs`, `mcpBridge.retries` | `30000`, `0` | retries apply to reads only |
 
 `adapters.llmContext`, from earlier versions, is ignored with a notice.

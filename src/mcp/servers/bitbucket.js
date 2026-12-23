@@ -1,4 +1,5 @@
 import { assertRemoteRepository, handleGitWorktreeAction, requireWorkspaceRoot } from "../git-worktree.js";
+import { isSameCommit } from "../../process/run-git.js";
 import { McpToolError, unwrapToolResult } from "../tool-call.js";
 import { createPageGuard, isObject, readObject, requireText, unknownShape } from "./response-shapes.js";
 
@@ -23,6 +24,9 @@ const addCommentTool = "addBitbucketRepoPullRequestComment";
 const listPipelinesTool = "listBitbucketRepoPipelines";
 const listStepsTool = "listBitbucketRepoPipelineSteps";
 const getStepLogTool = "getBitbucketRepoPipelineStepLog";
+
+// One call for each: the tool takes a single state, and without one it lists only what is open.
+const closedStates = ["MERGED", "DECLINED", "SUPERSEDED"];
 
 const pipelineStates = {
   SUCCESSFUL: "SUCCESSFUL",
@@ -158,6 +162,8 @@ function toPullRequest(toolName, data, { workspaceId, repoId }) {
     state: requireText(toolName, data, "state").toUpperCase(),
     sourceBranch: requireText(toolName, data, "source.branch.name"),
     targetBranch: data.destination?.branch?.name ?? "",
+    headCommit: data.source.commit?.hash ?? "",
+    createdAt: data.created_on ?? "",
     description: data.description ?? ""
   };
 }
@@ -196,26 +202,44 @@ function comesFromFork(pullRequest, { workspaceId, repoId }) {
   return !isSameText(source[key], target[key]);
 }
 
-async function findOpenPullRequest(payload, session) {
+/** The pull requests in one state that come from `sourceBranch` of the configured repository. */
+async function* readBranchPullRequests(payload, session, state) {
   const repository = resolveRepository(payload);
-  const args = { ...repository, state: "OPEN", q: `source.branch.name = ${quote(payload.sourceBranch)} AND state = "OPEN"` };
+  const args = { ...repository, state, q: `source.branch.name = ${quote(payload.sourceBranch)} AND state = "${state}"` };
   for await (const page of readPages(session, listPullRequestsTool, args)) {
     // Checked again here: a filter the server did not apply must not reuse somebody else's work.
     for (const entry of page) {
       const pullRequest = toPullRequest(listPullRequestsTool, entry, repository);
       assertConfiguredRepository(entry, repository);
-      if (pullRequest.state !== "OPEN" || pullRequest.sourceBranch !== payload.sourceBranch) {
+      if (pullRequest.state !== state || pullRequest.sourceBranch !== payload.sourceBranch) {
         continue;
       }
       if (payload.targetBranch && requireText(listPullRequestsTool, entry, "destination.branch.name") !== payload.targetBranch) {
         continue;
       }
       if (!comesFromFork(entry, repository)) {
-        return { pullRequest };
+        yield pullRequest;
       }
     }
   }
+}
+
+async function findOpenPullRequest(payload, session) {
+  for await (const pullRequest of readBranchPullRequests(payload, session, "OPEN")) {
+    return { pullRequest };
+  }
   return null;
+}
+
+/** All of them: the name of a branch can have been used before. */
+async function findClosedPullRequests(payload, session) {
+  const pullRequests = [];
+  for (const state of closedStates) {
+    for await (const pullRequest of readBranchPullRequests(payload, session, state)) {
+      pullRequests.push(pullRequest);
+    }
+  }
+  return { pullRequests };
 }
 
 async function openPullRequest(payload, session) {
@@ -268,12 +292,6 @@ async function listPullRequestComments(payload, session) {
     comments.push(...page.filter((comment) => !comment.deleted && !comment.pending).map(toComment));
   }
   return { comments };
-}
-
-/** Abbreviated on one side or the other, the shorter hash must be the beginning of the longer one. */
-function isSameCommit(left, right) {
-  const [short, long] = [`${left ?? ""}`, `${right ?? ""}`].sort((one, other) => one.length - other.length);
-  return short.length >= 7 && long.toLowerCase().startsWith(short.toLowerCase());
 }
 
 /** A push runs one pipeline and an open pull request another one: each has its own result. */
@@ -450,6 +468,7 @@ async function getPullRequestFailureOutput(payload, session) {
 // Reads and one reply: approving, merging and declining stay out of Exodia's reach on purpose.
 const pullRequestActions = {
   findOpenPullRequest,
+  findClosedPullRequests,
   openPullRequest,
   async getPullRequest(payload, session) {
     return toPullRequest(getPullRequestTool, await readPullRequest(payload, session), payload);
@@ -470,7 +489,7 @@ export async function handleBitbucketRequest({ action, payload, session }) {
   }
 
   // Before the paid work too: a worktree of another repository could not be published at the end.
-  if (action === "prepareWorktree" || action === "pushBranch") {
+  if (["prepareWorktree", "checkoutPullRequestBranch", "pushBranch"].includes(action)) {
     await assertRemoteRepository(requireWorkspaceRoot(payload, action), {
       ...resolveRepository(payload),
       allowedHosts: payload.allowedRemoteHosts

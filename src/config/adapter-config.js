@@ -130,7 +130,9 @@ export function normalizeAtlassianConfig({ jira, bitbucket }, mcpBridge) {
         `The configuration was written for MCP servers Exodia no longer uses (${replaced.join(", ")}).`,
         `${atlassianMigration},`,
         "replace repository, repositoryId and project with adapters.bitbucket.mcp.workspaceId and repoId,",
-        'and move the entries of mcpBridge.allowedActionsByServer to one list named "atlassian".'
+        'and move the entries of mcpBridge.allowedActionsByServer to one list named "atlassian": it needs more actions than before,',
+        "config/harness.config.real.example.json has them all.",
+        "execution.allowedRepositories is compared with repoId alone, without the workspace."
       ].join(" ")
     );
   }

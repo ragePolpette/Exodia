@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -131,7 +131,21 @@ test("the doctor warns about reviewers and approvers that are given by name", ()
   assert.deepEqual(warningsFor(["557058:00000000-0000-0000-0000-000000000000"]), []);
 });
 
-async function mcpConfig(registry, { envPassthrough = [], mode = "external" } = {}) {
+test("the doctor compares the allowed targets with the configured ones, also for a dry run", () => {
+  const problemsOf = (execution) =>
+    checkExecutionPolicies({
+      execution: { enabled: true, dryRun: true, baseBranch: "main", ...execution },
+      adapters: { bitbucket: { kind: "mcp", mcp: { workspaceId: "acme", repoId: "web" } } }
+    }).filter(({ status }) => status === "fail");
+
+  assert.deepEqual(problemsOf({ allowedRepositories: ["web"], allowedBaseBranches: ["main"] }), []);
+  const [repository, baseBranch] = problemsOf({ allowedRepositories: ["acme/web"], allowedBaseBranches: ["develop"] });
+  assert.match(repository.detail, /allowedRepositories does not contain "web"/);
+  assert.match(baseBranch.detail, /allowedBaseBranches does not contain "main"/);
+  assert.equal(problemsOf({ dryRun: false, allowedRepositories: ["acme/web"] }).some(({ detail }) => /allowedRepositories/.test(detail)), true);
+});
+
+async function mcpConfig(registry, { envPassthrough = [], mode = "external", allowedActionsByServer = {}, ...overrides } = {}) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "exodia-doctor-mcp-"));
   const registryFile = path.join(directory, "servers.toml");
   await writeFile(registryFile, registry);
@@ -142,7 +156,8 @@ async function mcpConfig(registry, { envPassthrough = [], mode = "external" } = 
         llmMemory: { kind: "mcp", mcp: { server: "llm-memory" } },
         bitbucket: { kind: "mcp", mcp: { server: "atlassian", workspaceId: "acme", repoId: "web" } }
       },
-      mcpBridge: { mode, command: "node", args: ["src/mcp/run-bridge.js", "--registry", registryFile], envPassthrough }
+      mcpBridge: { mode, command: "node", args: ["src/mcp/run-bridge.js", "--registry", registryFile], envPassthrough, allowedActionsByServer },
+      ...overrides
     })
   );
 }
@@ -189,7 +204,7 @@ test("unknown, unreachable and silent MCP servers are reported", async () => {
   const result = await runDoctor(
     await mcpConfig('[mcp_servers.llm-memory]\nurl = "http://127.0.0.1:9/mcp"')
   );
-  assert.match(find(result, "mcp:jira")[0].detail, /not in the registry: copy the entry "atlassian"/);
+  assert.match(find(result, "mcp:jira")[0].detail, /not in the registry.*copy the entry from config\/codex\.mcp\.reference\.toml.*replaces atlassian-rovo-mcp/);
   assert.match(find(result, "mcp:bitbucket")[0].detail, /not in the registry/);
   assert.match(find(result, "mcp:llmMemory")[0].detail, /not reachable/);
 
@@ -200,6 +215,27 @@ test("unknown, unreachable and silent MCP servers are reported", async () => {
 
   const fixtures = await runDoctor(await mcpConfig("", { mode: "fixture" }));
   assert.equal(find(fixtures, "mcp")[0].status, "warn");
+});
+
+test("actions the bridge would refuse during the work are reported", async () => {
+  const check = async (actions) =>
+    (
+      await runDoctor(
+        await mcpConfig("", {
+          allowedActionsByServer: { atlassian: actions },
+          execution: { enabled: true, dryRun: false, allowRealPrs: true }
+        })
+      )
+    ).checks.filter(({ detail }) => /allowedActionsByServer/.test(detail));
+
+  const [jira, bitbucket] = await check(["searchTicketsByFilter", "findOpenPullRequest"]);
+  assert.deepEqual([jira.name, jira.status, bitbucket.name, bitbucket.status], ["mcp:jira", "fail", "mcp:bitbucket", "fail"]);
+  assert.match(jira.detail, /searchTicketsByJql/);
+  assert.match(bitbucket.detail, /findClosedPullRequests, openPullRequest/);
+  assert.doesNotMatch(bitbucket.detail, /findOpenPullRequest/);
+
+  const example = JSON.parse(await readFile(path.join(repositoryRoot, "config", "harness.config.real.example.json"), "utf8"));
+  assert.deepEqual(await check(example.mcpBridge.allowedActionsByServer.atlassian), [], "the example has the complete list");
 });
 
 test("the doctor command prints JSON and exits 1 on failure", async () => {

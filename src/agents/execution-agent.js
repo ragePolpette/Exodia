@@ -10,8 +10,8 @@ import { resolveVerificationLoops } from "../agent-runtime/agent-runtime-contrac
 import { isDeferredStatus } from "../contracts/harness-contracts.js";
 import { createRunCancelledError, deferredStatusOf, isDeferredError, isRunStoppedError } from "../agent-runtime/runtime-usage-ledger.js";
 import { buildChangeNames, toPublishableTicket } from "../execution/change-names.js";
-import { describeUnpublished } from "../execution/publication-store.js";
-import { describeBridgeCode, isDefinitiveGitRefusal, isServiceOutage } from "../mcp/service-outage.js";
+import { assessFailure, holdsCommit } from "../execution/publication-store.js";
+import { describeBridgeCode, isServiceOutage } from "../mcp/service-outage.js";
 import { redactText } from "../security/redaction.js";
 
 function unique(values) {
@@ -712,6 +712,13 @@ export class ExecutionAgent {
       ...(result.pullRequestUrl && changedFiles.length > 0 ? { changed_files: changedFiles } : {})
     };
     await this.ticketMemoryAdapter.upsertRecords([ticketRecord]);
+    if (executionMode === "real" && result.status === "pr_opened") {
+      // Only now: at every moment one of the two knows the pull request, should Exodia be killed.
+      const publication = await this.publications?.get(result.ticketKey);
+      if (publication?.state === "committed") {
+        await this.publications.markPublished(publication);
+      }
+    }
 
     try {
       // Mock execution opens imaginary pull requests: they must not become shared memories.
@@ -748,7 +755,7 @@ export class ExecutionAgent {
         productTarget: item.decision?.product_target ?? item.ticket.productTarget ?? "unknown",
         repoTarget: item.decision?.repo_target ?? item.ticket.repoTarget ?? "UNKNOWN"
       };
-      if (state.publication && !isDefinitiveGitRefusal(error)) {
+      if (state.publication) {
         return await this.leaveUnpublished(scopedTicket, state.publication, executionMode, error);
       }
       if (isDeferredError(error)) {
@@ -759,18 +766,11 @@ export class ExecutionAgent {
         ticketKey: scopedTicket.key,
         error: error.message
       });
-      if (state.publication) {
-        await this.publications?.remove(scopedTicket.key);
-      }
       const reason = `execution failed: ${redactText(error.message, this.securityConfig?.redaction)}`;
       const extras = { reasonCode: describeBridgeCode(error), retryable: isServiceOutage(error) };
-      if (!state.branchName) {
-        return this.service.buildPlannedResult(scopedTicket, "failed", reason, extras);
-      }
-
-      // A finished commit stays on its local branch, where a person finds it.
-      const leftover = state.publication ? { ...state, startSha: "" } : state;
-      return await this.finishWithoutPullRequest(scopedTicket, leftover, executionMode, "failed", reason, extras);
+      return state.branchName
+        ? await this.finishWithoutPullRequest(scopedTicket, state, executionMode, "failed", reason, extras)
+        : this.service.buildPlannedResult(scopedTicket, "failed", reason, extras);
     } finally {
       await this.worktreeClaims.release(state.worktreeClaim);
     }
@@ -849,12 +849,6 @@ export class ExecutionAgent {
         return this.service.buildPlannedResult(scopedTicket, "blocked", state.worktreeClaim.reason, {
           reasonCode: "worktree_claimed"
         });
-      }
-
-      const unfinished = await this.publications?.get(scopedTicket.key);
-      if (unfinished?.state === "committed" && unfinished.kind === "ticket") {
-        state.publication = unfinished;
-        return await this.resumePublication(unfinished);
       }
     }
 
@@ -1099,6 +1093,7 @@ export class ExecutionAgent {
       branchName: payload.branchName,
       startSha: payload.startSha,
       commitSha: commitResult?.commitSha ?? "",
+      committedAt: new Date().toISOString(),
       commitMessage: payload.commitMessage,
       title: payload.pullRequestTitle,
       description: payload.pullRequestDescription,
@@ -1130,50 +1125,67 @@ export class ExecutionAgent {
   /** The work is done and paid: the publication store keeps it until it is public (see PublicationResumer). */
   async leaveUnpublished(scopedTicket, publication, executionMode, error) {
     const { branchName, commitMessage, extras } = publication;
-    await this.publications?.save(publication);
-    const reason = describeUnpublished(publication, redactText(error.message, this.securityConfig?.redaction));
-    this.logger?.warn?.("Finished work could not be published yet", { ticketKey: scopedTicket.key, reason });
+    const { isFinal, isHandedOver, reason } = assessFailure(publication, error, {
+      problem: redactText(error.message, this.securityConfig?.redaction),
+      maxTries: Infinity
+    });
+    if (isFinal) {
+      await this.publications?.remove(scopedTicket.key);
+    } else {
+      await this.publications?.save({ ...publication, handedOver: isHandedOver });
+    }
+    this.logger?.warn?.("Finished work could not be published", { ticketKey: scopedTicket.key, reason });
+    // Without a commit to go back to: the finished one stays on its local branch, where a person finds it.
     return this.finishWithoutPullRequest(
       scopedTicket,
       { branchName },
       executionMode,
-      isDeferredError(error) ? deferredStatusOf(error) : "failed",
+      // "blocked" is remembered, so that nobody pays for the same work again.
+      isHandedOver ? "blocked" : isDeferredError(error) ? deferredStatusOf(error) : "failed",
       reason,
       { ...extras, branchName, commitMessage, reasonCode: describeBridgeCode(error), unpublished: true }
     );
   }
 
+  /** The pull request that has this commit already, also a closed one: whoever closed it wants no second one. */
+  async findPublished(publication) {
+    const { ticket, branchName } = publication;
+    const open = await this.bitbucketAdapter.findOpenPullRequest?.(ticket, branchName);
+    if (open && holdsCommit(open, publication)) {
+      return open;
+    }
+    const closed = (await this.bitbucketAdapter.findClosedPullRequests?.(ticket, branchName)) ?? [];
+    return closed.find((pullRequest) => holdsCommit(pullRequest, publication)) ?? null;
+  }
+
   /**
-   * Pushes the commit and opens its pull request. With `resume` either may have happened already:
-   * a pull request that a person opened for the branch in the meantime is taken over.
+   * Pushes the commit and opens its pull request. With `resume` either may have happened already,
+   * and a pull request that a person opened for the commit in the meantime is taken over.
    */
   async publish(publication, { executionMode = "real", resume = false } = {}) {
     const { ticket, branchName, commitSha, startSha } = publication;
-    let pullRequest = resume ? await this.bitbucketAdapter.findOpenPullRequest?.(ticket, branchName) : null;
-    if (!pullRequest) {
-      // After the hand-over a person decides about a branch that is public: if it is gone, it stays gone.
-      if (!(publication.handedOver && publication.pushed)) {
-        await this.bitbucketAdapter.pushBranch?.(ticket, branchName, {
-          commitSha,
-          startSha,
-          allowedPaths: this.resolveAllowedCommitPaths(ticket),
-          resume
-        });
-        publication.pushed = true;
-      }
-      pullRequest = await this.bitbucketAdapter.openPullRequest(ticket, branchName, { commitSha }, { description: publication.description });
+    let pullRequest = resume ? await this.findPublished(publication) : null;
+    // After the hand-over a person decides about a branch that is public: if it is gone, it stays gone.
+    if (!pullRequest && !(publication.handedOver && publication.pushed)) {
+      const push = await this.bitbucketAdapter.pushBranch?.(ticket, branchName, {
+        commitSha,
+        startSha,
+        allowedPaths: this.resolveAllowedCommitPaths(ticket),
+        resume
+      });
+      publication.pushed = true;
+      // The run that pushed it did not live to say so: only now is it known whose branch it is.
+      pullRequest = push?.alreadyPushed ? await this.findPublished(publication) : null;
     }
+    pullRequest ??= await this.bitbucketAdapter.openPullRequest(ticket, branchName, { commitSha }, { description: publication.description });
     if (executionMode === "real" && !pullRequest?.link) {
       throw new Error("pull request creation did not return a URL");
     }
 
-    if (executionMode === "real") {
-      await this.publications?.markPublished(publication);
-    }
-    const ticketCommentExtras = await this.postPullRequestTicketComment(ticket, pullRequest, {
-      branchName,
-      commitResult: { commitSha }
-    });
+    const isClosed = Boolean(pullRequest.state) && pullRequest.state !== "OPEN";
+    const ticketCommentExtras = isClosed
+      ? {}
+      : await this.postPullRequestTicketComment(ticket, pullRequest, { branchName, commitResult: { commitSha } });
     return this.service.buildExecutionResult(
       ticket,
       branchName,

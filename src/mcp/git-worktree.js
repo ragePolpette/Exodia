@@ -33,8 +33,10 @@ async function runRemoteGit(workspaceRoot, args, options) {
   try {
     return await runGit(workspaceRoot, args, options);
   } catch (error) {
-    const rejected = args[0] === "push" && /\[(?:remote )?rejected\]/.test(`${error.stderr ?? ""}`);
-    throw gitError(rejected ? "GIT_PUSH_REJECTED" : "GIT_REMOTE_FAILED", error.message, error);
+    // "rejected": the branch holds other commits. "remote rejected": a hook or a rule of the server said no.
+    const refusal = args[0] === "push" ? /\[(remote )?rejected\]/.exec(`${error.stderr ?? ""}`) : null;
+    const refusalCode = refusal?.[1] ? "GIT_PUSH_DECLINED" : "GIT_PUSH_REJECTED";
+    throw gitError(refusal ? refusalCode : "GIT_REMOTE_FAILED", error.message, error);
   }
 }
 

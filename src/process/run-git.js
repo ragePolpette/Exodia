@@ -93,3 +93,9 @@ export async function listChangedPaths(cwd) {
 export function isInsidePaths(entry, prefixes) {
   return prefixes.some((prefix) => entry === prefix || entry.startsWith(`${prefix}/`));
 }
+
+/** Abbreviated on one side or the other, the shorter hash must be the beginning of the longer one. */
+export function isSameCommit(left, right) {
+  const [short, long] = [`${left ?? ""}`, `${right ?? ""}`].sort((one, other) => one.length - other.length);
+  return short.length >= 7 && long.toLowerCase().startsWith(short.toLowerCase());
+}

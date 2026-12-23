@@ -1,13 +1,13 @@
 import { readFile } from "node:fs/promises";
 import { parseServerRegistryToml, resolveServerDefinition } from "../mcp/bridge-core.js";
 import { listServerTools } from "../mcp/list-server-tools.js";
-import { normalizeServerAlias, resolveRegistryFile } from "../mcp/server-registry.js";
+import { describeUnknownServer, normalizeServerAlias, resolveRegistryFile } from "../mcp/server-registry.js";
 import { inspectAtlassianServer } from "../mcp/servers/atlassian.js";
-import { atlassianEndpoint, atlassianServerName } from "../mcp/servers/atlassian-contract.js";
+import { atlassianEndpoint } from "../mcp/servers/atlassian-contract.js";
 import { compareVersions, describeSignIn, findBrowserRisk, findMcpRemoteVersion, testedMcpRemoteVersion } from "../mcp/servers/atlassian-sign-in.js";
 import { listCredentialVariables } from "../mcp/tool-call.js";
 import { McpUnavailableError } from "../mcp/service-outage.js";
-import { listNeededTools } from "../orchestration/needed-tools.js";
+import { findForbiddenActions, listNeededTools } from "../orchestration/needed-tools.js";
 import { fail, pass, warn } from "./check-result.js";
 import { requestsRealExecution } from "./workspace-checks.js";
 
@@ -64,28 +64,21 @@ function describeEntryProblems(definition) {
 }
 
 /** As `serve` would use the configuration. */
-function findNeededTools(config) {
-  return Object.values(
-    listNeededTools({
-      config,
-      mode: config.mode ?? "triage-and-execution",
-      dryRun: !requestsRealExecution(config),
-      executionEnabled: config.execution?.enabled,
-      unattended: true
-    })
-  ).flat();
+function describeUnattendedRun(config) {
+  return {
+    config,
+    mode: config.mode ?? "triage-and-execution",
+    dryRun: !requestsRealExecution(config),
+    executionEnabled: config.execution?.enabled,
+    unattended: true
+  };
 }
 
 async function checkAtlassian({ server, adapters }, { config, registry, bridgeEnvNames, processEnv, inspectAtlassian }) {
   const all = (check, detail) => adapters.map((adapter) => check(`mcp:${adapter}`, detail));
   const definition = server ? resolveServerDefinition(registry, server) : null;
   if (!definition) {
-    return all(
-      fail,
-      server
-        ? `server "${server}" is not in the registry: copy the entry "${atlassianServerName}" from config/codex.mcp.reference.toml, it replaces atlassian-rovo-mcp and llm-bitbucket-mcp`
-        : "no server configured"
-    );
+    return all(fail, server ? describeUnknownServer(registry, server) : "no server configured");
   }
   const hidden = findHiddenVariables(definition, bridgeEnvNames);
   if (hidden.length > 0) {
@@ -99,7 +92,8 @@ async function checkAtlassian({ server, adapters }, { config, registry, bridgeEn
 
   const notes = describeEntryProblems(definition).map((detail) => warn("mcp:atlassian", `${server}: ${detail}`));
   try {
-    const result = await inspectAtlassian(definition, { adapters, processEnv, needed: findNeededTools(config) });
+    const needed = Object.values(listNeededTools(describeUnattendedRun(config))).flat();
+    const result = await inspectAtlassian(definition, { adapters, processEnv, needed });
     return [
       ...notes,
       ...adapters.flatMap((adapter) => {
@@ -128,7 +122,7 @@ async function checkServer({ adapter, server, requiredTools }, { registry, bridg
   const name = `mcp:${adapter}`;
   const definition = server ? resolveServerDefinition(registry, server) : null;
   if (!definition) {
-    return fail(name, server ? `server "${server}" is not in the registry` : "no server configured");
+    return fail(name, server ? describeUnknownServer(registry, server) : "no server configured");
   }
 
   const hidden = findHiddenVariables(definition, bridgeEnvNames);
@@ -180,10 +174,11 @@ export async function checkMcpServers(
   }
 
   const bridgeEnvNames = new Set(config.mcpBridge?.envPassthrough ?? []);
+  const forbidden = findForbiddenActions(describeUnattendedRun(config)).map(({ adapter, problem }) => fail(`mcp:${adapter}`, problem));
   const context = { config, registry, bridgeEnvNames, processEnv, listTools, inspectAtlassian };
   const results = await Promise.all([
     ...atlassian.map((group) => checkAtlassian(group, context)),
     ...servers.map((server) => checkServer(server, context))
   ]);
-  return results.flat();
+  return [...forbidden, ...results.flat()];
 }

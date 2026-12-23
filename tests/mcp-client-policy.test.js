@@ -46,7 +46,7 @@ test("the action allowlist applies to both spellings of a server name", async ()
   assert.deepEqual(await client.request({ server: "llm-memory", action: "recall" }), {});
   await assert.rejects(
     client.request({ server: "llm-memory", action: "saveMemory" }),
-    (error) => error.code === "MCP_ACTION_NOT_ALLOWED"
+    (error) => error.code === "MCP_ACTION_NOT_ALLOWED" && /add it to mcpBridge\.allowedActionsByServer\.llm-memory/.test(error.message)
   );
 });
 

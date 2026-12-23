@@ -32,8 +32,8 @@ function describeExecution(entry, dryRun) {
     return result("execution", "failed", entry.reason, { ...extras, retry: "failed" });
   }
   if (entry.unpublished) {
-    // Paid and finished: PublicationResumer does the rest, without another attempt.
-    return result("execution", entry.status, entry.reason, extras);
+    // Paid and finished: PublicationResumer does the rest, without another attempt, or a person.
+    return result("execution", entry.status === "blocked" ? "needs_human" : entry.status, entry.reason, extras);
   }
   if (entry.status === "failed") {
     const code = entry.runtimeDiagnostics?.code || extras.reasonCode;

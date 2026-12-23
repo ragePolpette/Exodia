@@ -17,6 +17,8 @@ import {
   recoverInterruptedRun,
   resolveExecutionTrustLevel
 } from "./run-context.js";
+import { PublicationResumer } from "./resume-publications.js";
+import { WorkItemStore } from "./work-item-store.js";
 
 function countBy(items, field) {
   return items.reduce((accumulator, item) => {
@@ -187,6 +189,12 @@ export function logDeprecations(config, logger) {
   }
 }
 
+/** As the cycle does before its new tickets: finished work is published, not paid for again. */
+async function publishFinishedWork(context, services) {
+  const workItems = new WorkItemStore(context.config.unattended.workItemsFile);
+  return (await new PublicationResumer({ context, services, workItems }).run()).results;
+}
+
 /**
  * One triage and execution run. A caller that already owns a run (the unattended cycle) passes its
  * `context` and `services`; `selectTickets` then decides which of the loaded tickets are taken on,
@@ -298,6 +306,8 @@ export async function runHarness({
     if (!dryRun) {
       await ticketMemoryAdapter.forgetDryRuns();
     }
+    const executes = mode === "triage-and-execution";
+    const published = executes && !givenServices ? await publishFinishedWork(context, services) : [];
     const memoryBefore = await ticketMemoryAdapter.listRecords();
     const loadedTickets = await jiraAdapter.listOpenTickets();
     const interactionPreparation = interactionService
@@ -309,14 +319,15 @@ export async function runHarness({
           records: memoryBefore,
           workflowRecords: (await workflowStore?.list()) ?? []
         })
-      : interactionPreparation.tickets;
+      : interactionPreparation.tickets.filter(({ key }) => !published.some(({ ticketKey }) => ticketKey === key));
     // A run a person started keeps every ticket, and says at the end what happened to it.
     if (!onTicketsRefused) {
       progress.ticketCount = tickets.length;
       await workflowStore?.ensureTickets(tickets);
     }
-    // Before the first paid call, and first what touches nothing: the pull requests, then the worktree.
-    if (tickets.length > 0 && mode === "triage-and-execution") {
+    // Before the first paid call, and first what touches nothing: the policy, the pull requests, then the worktree.
+    if (tickets.length > 0 && executes) {
+      await executionAgent.resolvePolicy();
       await checkBitbucketAccess(context, services, tickets[0]);
       worktree = new WorktreePreparation({ executionAgent, bitbucketAdapter, ticketMapper, logger });
       const { ready, refused } = await worktree.open(tickets);
@@ -381,8 +392,7 @@ export async function runHarness({
         rejected: approvalGate.rejected.length
       })
     );
-    const verification =
-      mode === "triage-and-execution" ? await verificationAgent.run(approvalGate.approvedItems) : [];
+    const verification = executes ? await verificationAgent.run(approvalGate.approvedItems) : [];
     for (const result of verification.filter((item) => !isDeferredStatus(item.status))) {
       await workflowStore?.markPhase(
         result.ticketKey,
@@ -433,7 +443,7 @@ export async function runHarness({
     });
     const verificationByTicket = new Map(verification.map((result) => [result.ticketKey, result]));
     const executionCandidates =
-      mode === "triage-and-execution" && config.verification.enabled !== false
+      executes && config.verification.enabled !== false
         ? approvalGate.approvedItems
             .filter((item) => verificationByTicket.get(item.ticket.key)?.status === "approved")
             .map((item) => ({
@@ -443,9 +453,9 @@ export async function runHarness({
             }))
         : approvalGate.approvedItems;
 
-    const execution =
-      mode === "triage-and-execution" ? await executionAgent.run(executionCandidates) : [];
-    for (const result of execution.filter((item) => !isDeferredStatus(item.status) && item.reasonCode !== "worktree_claimed")) {
+    const executed = executes ? await executionAgent.run(executionCandidates) : [];
+    const execution = [...published, ...executed];
+    for (const result of executed.filter((item) => !isDeferredStatus(item.status) && item.reasonCode !== "worktree_claimed")) {
       await workflowStore?.markPhase(
         result.ticketKey,
         result.status === "pr_opened" ? "implementationCheck" : "implementation",

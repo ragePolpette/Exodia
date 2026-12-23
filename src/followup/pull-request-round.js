@@ -53,7 +53,6 @@ export class PullRequestRound {
     let claim = null;
     let checkout = null;
     let started = false;
-    let pushed = false;
     try {
       agent.assertNotStopping();
       this.agentRuntime.assertRunBudget("implementation");
@@ -85,7 +84,6 @@ export class PullRequestRound {
         feedback,
         reviewFeedback: buildReviewFeedback({ pullRequest, feedback, failedSteps, round })
       });
-      pushed = result.status === "updated";
       return result.status === "deferred" ? { ...result, status: postponedStatus() } : result;
     } catch (error) {
       if (isDeferredError(error)) {
@@ -97,8 +95,11 @@ export class PullRequestRound {
       return outcome(started ? "retry" : "deferred", error.message, { reasonCode: "followup_error" });
     } finally {
       if (checkout) {
-        // Also after a push: what the tests left behind would stop every later ticket.
-        await agent.resetTicketWorkspace(ticket, { branchName, startSha: pushed ? "" : checkout.commitSha }, "real");
+        // Also after a push: what the tests left behind would stop every later ticket. A commit stays
+        // on its branch, where a person finds it if it could not be pushed.
+        const { state, startSha } = (await this.publications.get(ticket.key)) ?? {};
+        const isCommitted = state === "committed" && startSha === checkout.commitSha;
+        await agent.resetTicketWorkspace(ticket, { branchName, startSha: isCommitted ? "" : checkout.commitSha }, "real");
       }
       await agent.worktreeClaims.release(claim);
     }

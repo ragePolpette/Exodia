@@ -201,26 +201,30 @@ export class McpBitbucketAdapter {
     });
   }
 
+  requestBranchPullRequests(operation, ticket, branchName, options) {
+    const action = this.resolveOperation(operation, operation, options);
+    return action
+      ? this.client.request({
+          server: this.server,
+          action,
+          payload: {
+            workspaceId: this.workspaceId,
+            repoId: this.repoId,
+            sourceBranch: branchName,
+            targetBranch: this.baseBranch,
+            ticket
+          }
+        })
+      : null;
+  }
+
+  /** The merged and declined ones, each with `headCommit` and `createdAt`. */
+  async findClosedPullRequests(ticket, branchName) {
+    return (await this.requestBranchPullRequests("findClosedPullRequests", ticket, branchName)).pullRequests ?? [];
+  }
+
   async findOpenPullRequest(ticket, branchName) {
-    const action = this.resolveOperation("findOpenPullRequest", "findOpenPullRequest", {
-      required: false
-    });
-
-    if (!action) {
-      return null;
-    }
-
-    const response = await this.client.request({
-      server: this.server,
-      action,
-      payload: {
-        workspaceId: this.workspaceId,
-        repoId: this.repoId,
-        sourceBranch: branchName,
-        targetBranch: this.baseBranch,
-        ticket
-      }
-    });
+    const response = await this.requestBranchPullRequests("findOpenPullRequest", ticket, branchName, { required: false });
 
     if (!response) {
       return null;
@@ -260,7 +264,12 @@ export class McpBitbucketAdapter {
   }
 
   async checkoutPullRequestBranch(ticket, branchName) {
-    return this.requestWorktree("checkoutPullRequestBranch", { baseBranch: this.baseBranch, branchName, ticket });
+    return this.requestWorktree("checkoutPullRequestBranch", {
+      ...this.describeRemote(),
+      baseBranch: this.baseBranch,
+      branchName,
+      ticket
+    });
   }
 
   async stashInterruptedWork(branchName, { checkedOut = false, previousBranch = "" } = {}) {

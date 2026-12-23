@@ -1,6 +1,6 @@
 import { deferredStatusOf, isDeferredError, isRunStoppedError } from "../agent-runtime/runtime-usage-ledger.js";
-import { describeUnpublished } from "../execution/publication-store.js";
-import { describeBridgeCode, isDefinitiveGitRefusal, isServerUnavailable, isServiceOutage } from "../mcp/service-outage.js";
+import { assessFailure } from "../execution/publication-store.js";
+import { describeBridgeCode } from "../mcp/service-outage.js";
 import { redactText } from "../security/redaction.js";
 import { toPublicUrl } from "./work-item-store.js";
 
@@ -9,11 +9,11 @@ import { toPublicUrl } from "./work-item-store.js";
  * the account may not open one, or Exodia had to leave while the push was under way. The work is
  * done and paid, so this comes before any new ticket, runs no agent and counts as no attempt.
  *
- * After `unattended.maxAttemptsPerTicket` cycles a person is told. Exodia goes on trying, because
+ * After `unattended.maxAttemptsPerTicket` tries a person is told. Exodia goes on trying, because
  * that is free: the reason may go away, or the person opens the pull request.
  */
 export class PublicationResumer {
-  constructor({ context, services, workItems, emit }) {
+  constructor({ context, services, workItems, emit = () => {} }) {
     this.context = context;
     this.services = services;
     this.workItems = workItems;
@@ -21,92 +21,114 @@ export class PublicationResumer {
   }
 
   /**
-   * `worked` are the tickets it had something to do for. `waiting` counts the pull requests still
-   * likely to be opened. `unavailable` says that none can be opened at the moment, so that new
-   * tickets would end the same way after paid work.
+   * `results` has the outcome of each ticket it had something to do for. `waiting` counts the pull
+   * requests still likely to be opened without a person. `errors` are the reasons of those that are
+   * still not open, also after a person was told: they decide about new tickets.
    */
   async run() {
-    const { publications, executionAgent } = this.services;
-    const outcome = { worked: [], waiting: 0, unavailable: false };
+    const { publications, executionAgent, ticketMemoryAdapter } = this.services;
+    const outcome = { results: [], waiting: 0, errors: [] };
     const unfinished = await publications.listUnfinished("ticket");
     if (unfinished.length === 0 || (await executionAgent.resolvePolicy()).mode !== "real") {
       return outcome;
     }
 
+    const records = await ticketMemoryAdapter.listRecords();
     for (const publication of unfinished) {
       if (this.context.abortSignal?.aborted) {
         break;
       }
+      if (this.isRecorded(publication, records)) {
+        await publications.markPublished(publication);
+        continue;
+      }
       try {
-        await this.recordSuccess(publication, await executionAgent.resumePublication(publication));
+        const result = await executionAgent.resumePublication(publication);
+        await this.recordSuccess(publication, result);
+        outcome.results.push(result);
       } catch (error) {
         if (isRunStoppedError(error)) {
           break;
         }
-        const isWaiting = await this.recordFailure(publication, error);
+        const { result, isWaiting, isFinal } = await this.recordFailure(publication, error);
+        outcome.results.push(result);
         outcome.waiting += isWaiting ? 1 : 0;
-        outcome.unavailable ||= isServerUnavailable(error) || (isWaiting && isServiceOutage(error));
+        if (!isFinal) {
+          outcome.errors.push(error);
+        }
       }
-      outcome.worked.push(publication.ticketKey);
     }
     return outcome;
   }
 
-  async recordSuccess({ ticketKey, ticket, decision }, result) {
-    const { executionAgent, workflowStore } = this.services;
-    await executionAgent.recordOutcome({ ticket, decision }, result, "real");
-    await workflowStore?.markPhase(ticketKey, "implementationCheck", "pr_opened", "pr_opened");
+  /**
+   * The run ended between the two notes: the pull request is known and followed already, perhaps to
+   * its end. A record from before the commit is about an earlier pull request of the ticket.
+   */
+  isRecorded({ ticketKey, branchName, committedAt }, records) {
+    const record = records.find((entry) => entry.ticket_key === ticketKey);
+    return Boolean(record?.pr_url) && record.branch_name === branchName && Date.parse(record.updated_at) >= Date.parse(committedAt);
+  }
+
+  /** The ticket may have no work item: `run` keeps none, and a person may have deleted it. */
+  async updateItem({ ticketKey, ticket, branchName }, changes) {
+    const known = await this.workItems.get(ticketKey);
     await this.workItems.update(ticketKey, {
       phase: "execution",
+      summary: known?.summary || ticket.summary,
+      repoTarget: known?.repoTarget || ticket.repoTarget,
+      branchName,
+      ...changes
+    });
+  }
+
+  async recordSuccess(publication, result) {
+    const { executionAgent, workflowStore } = this.services;
+    const { ticketKey } = publication;
+    await executionAgent.recordOutcome(publication, result, "real");
+    await workflowStore?.markPhase(ticketKey, "implementationCheck", "pr_opened", "pr_opened");
+    await this.updateItem(publication, {
       status: "pr_opened",
       reason: "pull request opened for work an earlier run could not publish",
-      branchName: result.branchName,
       pullRequestUrl: result.pullRequestUrl,
       attempts: { count: 0, retryAt: "" }
     });
     this.emit("pr.opened", { ticketKey, status: "pr_opened", pullRequestUrl: toPublicUrl(result.pullRequestUrl) });
   }
 
-  /** True while the pull request is still likely to be opened without a person. */
   async recordFailure(publication, error) {
-    const { publications } = this.services;
+    const { publications, executionAgent } = this.services;
     const { ticketKey } = publication;
     const { maxAttemptsPerTicket } = this.context.config.unattended;
-    // What git refuses is looked for on the local branch, wherever an earlier push got to.
-    const isRefusedByGit = isDefinitiveGitRefusal(error);
-    const reason = describeUnpublished(
-      isRefusedByGit ? { ...publication, pushed: false } : publication,
-      redactText(error.message, this.context.config.security?.redaction)
-    );
-    this.context.logger.warn("Finished work could not be published", { ticketKey, reason });
-    if (isRefusedByGit) {
-      await publications.remove(ticketKey);
-      await this.handOver(ticketKey, error, {
-        reason: `${reason}. It would be refused again, so a person has to publish it`,
-        attempts: { count: maxAttemptsPerTicket, retryAt: "" }
-      });
-      return false;
-    }
-
     const tries = (publication.tries ?? 0) + 1;
-    const handedOver = tries >= maxAttemptsPerTicket;
-    await publications.save({ ...publication, tries, handedOver });
-    if (!handedOver) {
-      await this.workItems.update(ticketKey, { status: isDeferredError(error) ? deferredStatusOf(error) : "failed", reason });
-      return true;
-    }
-
-    const advice = { reason: `${reason}. Exodia keeps trying, and takes over a pull request that a person opens for the branch` };
-    if (publication.handedOver) {
-      await this.workItems.update(ticketKey, advice);
+    const { isFinal, isHandedOver, reason } = assessFailure(publication, error, {
+      problem: redactText(error.message, this.context.config.security?.redaction),
+      tries,
+      maxTries: maxAttemptsPerTicket
+    });
+    this.context.logger.warn("Finished work could not be published", { ticketKey, reason });
+    if (isFinal) {
+      await publications.remove(ticketKey);
     } else {
-      await this.handOver(ticketKey, error, advice);
+      await publications.save({ ...publication, tries, handedOver: isHandedOver });
     }
-    return false;
-  }
 
-  async handOver(ticketKey, error, changes) {
-    await this.workItems.update(ticketKey, { status: "needs_human", ...changes });
-    this.emit("ticket.blocked", { level: "WARN", ticketKey, status: "needs_human", reasonCode: describeBridgeCode(error) });
+    const status = isHandedOver ? "needs_human" : isDeferredError(error) ? deferredStatusOf(error) : "failed";
+    const reasonCode = describeBridgeCode(error);
+    await this.updateItem(publication, {
+      status,
+      reason,
+      // Nothing is left to publish: without this the ticket would be paid for once more.
+      ...(isFinal ? { attempts: { count: maxAttemptsPerTicket, retryAt: "" } } : {})
+    });
+    if (isHandedOver && !publication.handedOver) {
+      this.emit("ticket.blocked", { level: "WARN", ticketKey, status, reasonCode });
+    }
+    const extras = { branchName: publication.branchName, commitMessage: publication.commitMessage, reasonCode };
+    return {
+      result: executionAgent.service.buildPlannedResult(publication.ticket, isHandedOver ? "blocked" : status, reason, extras),
+      isWaiting: !isHandedOver,
+      isFinal
+    };
   }
 }

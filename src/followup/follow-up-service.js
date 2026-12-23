@@ -1,7 +1,8 @@
 import { isDeferredError, isRunStoppedError } from "../agent-runtime/runtime-usage-ledger.js";
+import { assessFailure } from "../execution/publication-store.js";
 import { buildOutcomeInsight } from "../memory/semantic-insights.js";
 import { createFollowUpState } from "../orchestration/work-item-store.js";
-import { isDefinitiveGitRefusal } from "../mcp/service-outage.js";
+import { describeBridgeCode } from "../mcp/service-outage.js";
 import { redactText } from "../security/redaction.js";
 import { isAuthorizedReviewer, replyPrefix, selectFeedback } from "./pull-request-feedback.js";
 import { PullRequestRound } from "./pull-request-round.js";
@@ -38,7 +39,9 @@ export async function trackPullRequests({ records, workItems }) {
       repoTarget: record.repo_target,
       phase: "execution",
       status: "pr_opened",
-      reason: item?.reason || record.short_reason,
+      // Whatever an earlier attempt ended with is over.
+      reason: (item?.status === "pr_opened" && item.reason) || record.short_reason,
+      attempts: { count: 0, retryAt: "" },
       branchName: record.branch_name,
       pullRequestUrl: record.pr_url,
       pullRequestId,
@@ -64,7 +67,10 @@ export class PullRequestFollowUpService {
     this.round = new PullRequestRound({ services, config, logger });
   }
 
-  /** Returns how many pull requests had something to do and how many could not be read. */
+  /**
+   * Returns how many pull requests had something to do and how many could not be read. `unpublished`
+   * are the reasons why the finished commits of rounds could not be pushed.
+   */
   async run() {
     const { ticketMemoryAdapter, executionAgent } = this.services;
     const records = await ticketMemoryAdapter.listRecords();
@@ -72,7 +78,7 @@ export class PullRequestFollowUpService {
     const tracked = (await this.workItems.list()).filter(
       (item) => ["open", "needs_human"].includes(item.followUp?.state) || item.followUp?.lessonPending
     );
-    const result = { handled: 0, unreadable: 0, worked: [] };
+    const result = { handled: 0, unreadable: 0, unpublished: [], worked: [] };
     if (tracked.length === 0) {
       return result;
     }
@@ -85,7 +91,7 @@ export class PullRequestFollowUpService {
       }
 
       try {
-        const handled = await this.followUp(item, recordByTicket.get(item.ticketKey), mode);
+        const handled = await this.followUp(item, recordByTicket.get(item.ticketKey), mode, result.unpublished);
         if (handled) {
           result.handled += 1;
           result.worked.push(item.ticketKey);
@@ -106,7 +112,7 @@ export class PullRequestFollowUpService {
     return result;
   }
 
-  async followUp(item, record, mode) {
+  async followUp(item, record, mode, unpublished) {
     if (!record) {
       return false;
     }
@@ -126,7 +132,7 @@ export class PullRequestFollowUpService {
       await this.note(item, "");
       return false;
     }
-    if (mode === "real" && (await this.finishRound({ item, record }))) {
+    if (mode === "real" && (await this.finishRound({ item, record, unpublished }))) {
       return true;
     }
 
@@ -269,8 +275,12 @@ export class PullRequestFollowUpService {
     await this.reply(item, feedback, `Addressed in ${result.commitSha.slice(0, 12)}. ${result.reason}`);
   }
 
-  /** A round that was committed, but whose run ended before the feedback was settled. */
-  async finishRound({ item, record }) {
+  /**
+   * A round that was committed, but whose run ended before the feedback was settled. True when that
+   * was all there is to do now: no comment is read while its commit cannot be pushed, because the
+   * next round could not be pushed either.
+   */
+  async finishRound({ item, record, unpublished }) {
     const { publications } = this.services;
     const unfinished = await publications.get(item.ticketKey);
     if (unfinished?.kind !== "round" || unfinished.state !== "committed") {
@@ -280,8 +290,12 @@ export class PullRequestFollowUpService {
     try {
       await this.round.push(unfinished, { resume: true });
     } catch (error) {
-      if (!isDefinitiveGitRefusal(error)) {
+      if (isRunStoppedError(error)) {
         throw error;
+      }
+      if (await this.recordUnpushed({ item, publication: unfinished, error })) {
+        unpublished.push(error);
+        return true;
       }
       // Somebody pushed something else in the meantime: the feedback is worked on again.
       this.logger.warn("The commit of an interrupted round cannot be pushed any more", { ticketKey: item.ticketKey });
@@ -289,6 +303,37 @@ export class PullRequestFollowUpService {
       return false;
     }
     await this.settleRound({ item, record, feedback: unfinished.feedback, result: unfinished.result });
+    return true;
+  }
+
+  /** False when the commit can never be pushed. Otherwise it is tried again in every cycle, and a person is told in the end. */
+  async recordUnpushed({ item, publication, error }) {
+    const { ticketKey } = item;
+    const tries = (publication.tries ?? 0) + 1;
+    const { isFinal, isHandedOver, reason } = assessFailure({ ...publication, pushed: false }, error, {
+      problem: redactText(error.message, this.config.security?.redaction),
+      tries,
+      maxTries: this.config.unattended.maxAttemptsPerTicket
+    });
+    if (isFinal) {
+      return false;
+    }
+    this.logger.warn("The commit of a round could not be pushed", { ticketKey, reason });
+    await this.services.publications.save({ ...publication, tries, handedOver: isHandedOver });
+    await this.updateFollowUp(
+      ticketKey,
+      { note: "", state: isHandedOver ? "needs_human" : "open" },
+      { phase: "follow_up", status: isHandedOver ? "needs_human" : "in_review", reason }
+    );
+    if (isHandedOver && !publication.handedOver) {
+      this.emit("pr.needs_human", {
+        level: "WARN",
+        ticketKey,
+        status: "needs_human",
+        reasonCode: describeBridgeCode(error),
+        pullRequestUrl: item.pullRequestUrl
+      });
+    }
     return true;
   }
 

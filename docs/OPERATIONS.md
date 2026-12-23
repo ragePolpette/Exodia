@@ -116,7 +116,7 @@ After a kill, a crash or a power cut, the next run in real mode tidies up by its
 4. Half-done changes are moved to `git stash`, under the message `exodia: interrupted work on …`. This is done only if Exodia had recorded that it was working there.
 5. Commits that were not yet published are pushed and get their pull request, without paying for the work again. See [below](#finished-work-without-a-pull-request).
 
-After a crash, unlike after an orderly stop, `serve` waits for the normal interval, so that a cycle that crashes does not repeat without a break.
+After a crash, unlike after an orderly stop, `serve` waits for the normal interval, so that a cycle that crashes does not repeat without a break. A kill during paid work costs the ticket an attempt. After `unattended.maxAttemptsPerTicket` of them the ticket goes to a person.
 
 Look at what was set aside with `git stash list` in the worktree. If a person had left commits there that were on no remote branch, Exodia keeps them:
 
@@ -181,6 +181,8 @@ cron has a short `PATH`: `claude`, `git` and `npm` must be on it.
 | Comments are handled but not answered | the server does not offer `addBitbucketRepoPullRequestComment`, or refuses it; `doctor` says which |
 | "the state of the builds is unknown" | the pipeline tools are missing or refused, or the answer has a form Exodia does not know |
 | A failed build starts no work | it is not a Bitbucket Pipeline, or somebody else made the commit. Ask for the fix in a comment |
+| `EXECUTION_POLICY_MISMATCH`, or `doctor` reports `allowedRepositories` | the list does not contain the `repoId`, written without the workspace |
+| `MCP_ACTION_NOT_ALLOWED` | `mcpBridge.allowedActionsByServer` lacks an action this run needs; the message names it |
 | The push is refused before it starts | `origin` does not lead to `workspaceId`/`repoId`, or its host is not in `allowedRemoteHosts` |
 | `blocked`, changed paths outside allowlist | the change needs a folder that `allowedPathPrefixesByRepo` does not contain |
 | Tests pass by hand but fail in Exodia | they need a variable that is not passed on: `verification.envPassthrough` |
@@ -204,13 +206,19 @@ If the server fails in the middle of a ticket, the ticket becomes `deferred_unav
 
 ### Finished work without a pull request
 
-The commit is made, but the push or the pull request fails. Exodia keeps the work and tries again in every cycle, without a model call. Meanwhile the cycle has the reason code `pull_requests_not_opened` and takes no new ticket. After `unattended.maxAttemptsPerTicket` attempts, or at once when git refuses the commit, the ticket goes to a person, with the name of the branch in its `reason`.
+The commit is made, but the push or the pull request fails. Exodia keeps the work and tries again in every cycle, without a model call. After `unattended.maxAttemptsPerTicket` attempts, or at once when the push itself is refused, the ticket goes to a person, with the name of the branch in its `reason`. Exodia goes on trying. The same holds for a round of changes on an open pull request whose push fails.
 
-You can also open the pull request yourself: the next cycle takes it over. After `run` or `execute` the work is kept too. The next `cycle` publishes it, or the next `run` that finds the same ticket.
+New tickets wait, with the reason code `pull_requests_not_opened`, as long as they would end the same way. A single refusal may be the fault of one ticket, such as a commit message the remote does not accept, so new tickets wait from the second one on. A server that is down or a missing permission stops them at once.
+
+What you can do:
+
+- Remove the reason. The next cycle, `run` or `execute` publishes the work without a model call.
+- Open the pull request yourself. The next cycle takes it over, also if you have merged it by then.
+- Drop the work. Open its pull request and decline it, or switch Exodia off and delete the entry of the ticket from `data/unattended/publications.json`.
 
 ### Work on a ticket again
 
-There is no command for this. Switch Exodia off, delete the entry of the ticket from `data/memory.json`, `data/workflow-state.json` and `data/unattended/work-items.json` (next to your configuration file unless configured), and switch it on. Close its old pull request first.
+There is no command for this. Switch Exodia off, delete the entry of the ticket from `data/memory.json`, `data/workflow-state.json`, `data/unattended/work-items.json` and `data/unattended/publications.json` (next to your configuration file unless configured), and switch it on. Close its old pull request first. If the entry in `publications.json` stays and its work was never published, Exodia publishes that work instead of starting again.
 
 ## All commands
 

@@ -7,7 +7,7 @@ import { isAtlassianDefinition } from "./servers/atlassian-sign-in.js";
 import { handleGenericRequest } from "./servers/generic.js";
 import { handleMemoryRequest } from "./servers/llm-memory.js";
 import { handleSqlDbRequest } from "./servers/sql-db.js";
-import { normalizeServerAlias, parseServerRegistryToml, resolveServerDefinition } from "./server-registry.js";
+import { describeUnknownServer, normalizeServerAlias, parseServerRegistryToml, resolveServerDefinition } from "./server-registry.js";
 import { createToolSession, listCredentialVariables } from "./tool-call.js";
 
 export { parsePorcelainZ } from "../process/run-git.js";
@@ -23,7 +23,7 @@ export async function handleBridgeRequest({ registryFile, request, processEnv = 
   const registry = parseServerRegistryToml(await readFile(registryFile, "utf8"));
   const serverDefinition = resolveServerDefinition(registry, request.server);
   if (!serverDefinition) {
-    throw new Error(`Unknown MCP server in bridge registry: ${request.server}`);
+    throw new Error(describeUnknownServer(registry, request.server));
   }
 
   withholdFromGit(Object.values(registry).flatMap(listCredentialVariables));

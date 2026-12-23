@@ -46,14 +46,14 @@ flowchart LR
 
 1. **Lock.** A second run on the same lock file is skipped.
 2. **Recover.** Work left by a killed run is tidied up. See [recovery](OPERATIONS.md#recovery).
-3. **Check the servers.** The tools of the Atlassian server are compared with what this run can need. If nobody is signed in or a tool is missing, the cycle ends here, before it touches a ticket. See [sign-in problems](OPERATIONS.md#sign-in-and-permission-problems).
+3. **Check the servers.** The tools of the Atlassian server, and the actions the configuration allows, are compared with what this run can need. If nobody is signed in or something is missing, the cycle ends here, before it touches a ticket. See [sign-in problems](OPERATIONS.md#sign-in-and-permission-problems).
 4. **Follow up.** For each pull request Exodia opened: read its state, comments and build. A merge becomes a lesson. New comments of an authorized reviewer, or a failed build on a commit made by Exodia, start one round of work on the same branch.
-5. **Publish what is finished.** A commit whose push or pull request failed earlier is published now. No model is called.
+5. **Publish what is finished.** A commit whose push or pull request failed earlier is published now. No model is called. A pull request for it that a person has opened is taken over, also when it is merged or declined already.
 6. **Decide whether to take new work.** New tickets wait when any of these holds:
 
    | Reason code | Meaning |
    | --- | --- |
-   | `pull_requests_not_opened` | finished work has no pull request yet, because the server refuses it or is down |
+   | `pull_requests_not_opened` | finished work cannot be pushed or has no pull request yet, and new work would end the same way. One refused pull request or push may be the fault of its ticket, so new tickets wait from the second one on; anything else, such as a server that is down or a missing permission, stops them at once. This also holds after a person was told |
    | `pull_requests_unreadable` | the state of a pull request could not be read |
    | `review_queue_not_clear` | a pull request still has something to do |
    | `max_open_pull_requests` | `unattended.maxOpenPullRequests` are open |
@@ -73,7 +73,9 @@ A failed ticket is retried after 30 minutes. The wait doubles each time, up to 2
 | the agent runtime was unavailable | 5 attempts |
 | the spending limit of the cycle was reached | 3 attempts |
 
-One module decides this for the servers: `src/mcp/service-outage.js`. Finished work is not paid for again. It waits in `publications.json` until it can be published.
+One module decides this for the servers: `src/mcp/service-outage.js`. Finished work is not paid for again, neither by a cycle nor by `run`. It waits in `publications.json` until it can be published.
+
+A cycle that is killed during paid work costs its ticket an attempt too, because the ticket may be the reason. A kill in the instant between the commit and its entry in `publications.json` is not covered: the work is done again.
 
 ## One ticket
 

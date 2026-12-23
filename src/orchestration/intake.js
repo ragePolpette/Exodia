@@ -25,6 +25,10 @@ function backOff(tries, maxMinutes, now) {
   return new Date(now + minutes * 60000).toISOString();
 }
 
+function describeLostAttempts(count, lastReason) {
+  return `given up after ${count} paid attempts without a result, last: ${lastReason}`;
+}
+
 /**
  * `retry` "failed" counts against the ticket; "later" does not, but it waits longer each time too,
  * and `paid` keeps count of how often that has cost something. `until`, when known, ends the wait.
@@ -48,6 +52,39 @@ export function nextAttempt(attempts, retry, now = Date.now(), { paid = false, u
   };
 }
 
+// The phases of an item that has not called the model yet, or whose calls are counted as rounds.
+const uncountedPhases = ["triage", "follow_up"];
+
+/**
+ * A cycle that was killed leaves its ticket "running": say what happened instead. The ticket may be
+ * the reason, so a kill during paid work counts, or it would be paid for again without end. It does
+ * not wait: after a power cut the work goes on at once.
+ */
+export async function closeInterruptedTickets({ workItems, emit, maxAttempts }) {
+  for (const item of await workItems.list()) {
+    if (item.status !== "running") {
+      continue;
+    }
+    const { ticketKey, phase } = item;
+    const reason = "the process ended during the work";
+    if (uncountedPhases.includes(phase)) {
+      await workItems.update(ticketKey, { status: "interrupted", reason });
+      continue;
+    }
+    const attempts = { ...nextAttempt(item.attempts, "failed"), retryAt: "" };
+    if (attempts.count < maxAttempts) {
+      await workItems.update(ticketKey, { status: "interrupted", reason, attempts });
+      continue;
+    }
+    await workItems.update(ticketKey, {
+      status: "needs_human",
+      reason: describeLostAttempts(attempts.count, reason),
+      attempts
+    });
+    emit("ticket.blocked", { level: "WARN", ticketKey, status: "needs_human", reasonCode: "interrupted" });
+  }
+}
+
 /** Takes on new tickets and records, for each, where it ended up. */
 export class TicketIntake {
   constructor({ context, services, workItems, emit }) {
@@ -59,6 +96,10 @@ export class TicketIntake {
   }
 
   async run() {
+    if (this.context.mode === "triage-and-execution") {
+      // A mistake in the policy is no fault of a ticket: it ends the cycle before one is taken on.
+      await this.services.executionAgent.resolvePolicy();
+    }
     const awaitingBefore = await this.listAwaiting();
     const { agentRuntime } = this.services;
     let summary;
@@ -175,7 +216,7 @@ export class TicketIntake {
     return exhausted
       ? {
           status: "needs_human",
-          reason: `given up after ${lost} paid attempts without a result, last: ${reason}`,
+          reason: describeLostAttempts(lost, reason),
           attempts: { ...attempts, count: this.context.config.unattended.maxAttemptsPerTicket, retryAt: "" }
         }
       : { status, reason, attempts };
@@ -244,7 +285,9 @@ export class TicketIntake {
 
       const item = await this.workItems.get(ticketKey);
       const status = isDeferredError(error) ? deferredStatusOf(error) : "failed";
-      const retry = isServiceOutage(error) ? "outage" : isRuntimeUnavailableCode(error.code) ? "later" : "failed";
+      // What went wrong before the first paid call need not be the fault of the ticket: it only waits.
+      const isBlameless = isRuntimeUnavailableCode(error.code) || !this.hasPaidFor(ticketKey);
+      const retry = isServiceOutage(error) ? "outage" : isBlameless ? "later" : "failed";
       const settled = this.settle(item, { status, reason: error.message, retry });
       await this.workItems.update(ticketKey, settled);
       // The failed cycle is news enough while the ticket has lost nothing.

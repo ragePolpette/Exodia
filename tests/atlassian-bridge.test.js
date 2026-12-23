@@ -74,7 +74,9 @@ test("an existing pull request is found on a later page, and only in the configu
     state: "OPEN",
     sourceBranch: "fix/WEB-1",
     targetBranch: "main",
-    description: ""
+    description: "",
+    headCommit: "a".repeat(40),
+    createdAt: ""
   });
   assert.deepEqual(server.calls[0], {
     name: "listBitbucketRepoPullRequests",
@@ -86,6 +88,25 @@ test("an existing pull request is found on a later page, and only in the configu
     request("findOpenPullRequest", { ...payload, workspaceId: "" }),
     fails("MCP_TOOL_ERROR", /adapters\.bitbucket\.mcp\.workspaceId/, "repository_not_configured")
   );
+});
+
+test("closed pull requests of a branch are found in every closed state, with their commit", async (t) => {
+  const { server, request } = await connect(t, {
+    listBitbucketRepoPullRequests: ({ state }) =>
+      page(
+        state === "SUPERSEDED"
+          ? []
+          : [pullRequest({ id: state === "MERGED" ? 7 : 8, branch: "fix/WEB-1", state, commit: head, created_on: "2030-01-02T00:00:00Z" })]
+      )
+  });
+
+  const { pullRequests } = await request("findClosedPullRequests", { ...repository, sourceBranch: "fix/WEB-1", targetBranch: "main" });
+
+  assert.deepEqual(
+    pullRequests.map(({ id, state, headCommit, createdAt }) => [id, state, headCommit, createdAt]),
+    [[7, "MERGED", head, "2030-01-02T00:00:00Z"], [8, "DECLINED", head, "2030-01-02T00:00:00Z"]]
+  );
+  assert.deepEqual(server.calls.map(({ args }) => args.state), ["MERGED", "DECLINED", "SUPERSEDED"]);
 });
 
 test("a pull request is created with clamped texts and nothing that was not asked for", async (t) => {

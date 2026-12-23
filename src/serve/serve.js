@@ -85,6 +85,7 @@ export class ExodiaService {
       config: this.config,
       cycles: this.cycles,
       workItems: this.workItems,
+      emit: this.emit,
       abortSignal: this.abortController.signal,
       ...this.overrides
     }).catch((error) => this.logger.error("Recovery failed, the next cycle tries again", { error: error.message }));

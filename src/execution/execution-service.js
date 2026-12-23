@@ -1,3 +1,19 @@
+function describeMismatch(setting, allowed, value, source) {
+  return !Array.isArray(allowed) || allowed.length === 0 || (value && allowed.includes(value))
+    ? ""
+    : `execution.${setting} does not contain "${value ?? ""}", the value of ${source} (it contains: ${allowed.join(", ")})`;
+}
+
+/** What the lists of allowed targets say about the configured one. Also for the doctor, before anything runs. */
+export function findTargetPolicyProblems({ allowedRepositories, allowedBaseBranches }, { repository, baseBranch }) {
+  const repositoryProblem = describeMismatch("allowedRepositories", allowedRepositories, repository, "adapters.bitbucket.mcp.repoId");
+  const branchProblem = describeMismatch("allowedBaseBranches", allowedBaseBranches, baseBranch, "execution.baseBranch");
+  return [
+    repositoryProblem && `the repository is not allowed by execution policy: ${repositoryProblem}`,
+    branchProblem && `the base branch is not allowed by execution policy: ${branchProblem}`
+  ].filter(Boolean);
+}
+
 export class ExecutionService {
   resolveTrustLevel({ executionConfig, bitbucketKind }) {
     const trustLevel =
@@ -27,27 +43,13 @@ export class ExecutionService {
     return trustLevel;
   }
 
-  assertRepositoryPolicy({ executionConfig, bitbucketAdapter }) {
-    const allowedRepositories = executionConfig.allowedRepositories ?? [];
-    if (!Array.isArray(allowedRepositories) || allowedRepositories.length === 0) {
-      return;
-    }
-
-    const repository = bitbucketAdapter.repository ?? "";
-    if (!repository || !allowedRepositories.includes(repository)) {
-      throw new Error("Bitbucket repository is not allowed by execution policy");
-    }
-  }
-
-  assertBaseBranchPolicy({ executionConfig, bitbucketAdapter }) {
-    const allowedBaseBranches = executionConfig.allowedBaseBranches ?? [];
-    if (!Array.isArray(allowedBaseBranches) || allowedBaseBranches.length === 0) {
-      return;
-    }
-
-    const baseBranch = bitbucketAdapter.baseBranch ?? executionConfig.baseBranch ?? "";
-    if (!baseBranch || !allowedBaseBranches.includes(baseBranch)) {
-      throw new Error("Base branch is not allowed by execution policy");
+  assertTargetPolicy({ executionConfig, bitbucketAdapter }) {
+    const [problem] = findTargetPolicyProblems(executionConfig, {
+      repository: bitbucketAdapter.repository,
+      baseBranch: bitbucketAdapter.baseBranch ?? executionConfig.baseBranch
+    });
+    if (problem) {
+      throw Object.assign(new Error(problem), { code: "EXECUTION_POLICY_MISMATCH" });
     }
   }
 
@@ -66,8 +68,7 @@ export class ExecutionService {
     }
 
     const trustLevel = this.resolveTrustLevel({ executionConfig, bitbucketKind });
-    this.assertRepositoryPolicy({ executionConfig, bitbucketAdapter });
-    this.assertBaseBranchPolicy({ executionConfig, bitbucketAdapter });
+    this.assertTargetPolicy({ executionConfig, bitbucketAdapter });
 
     if (executionConfig.dryRun) {
       return {

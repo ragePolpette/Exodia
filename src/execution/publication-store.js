@@ -1,10 +1,39 @@
+import { isDefinitiveGitRefusal, isPushDeclined } from "../mcp/service-outage.js";
 import { FileMemoryStore } from "../memory/file-memory-store.js";
+import { isSameCommit } from "../process/run-git.js";
 
-/** Where finished work is while it has no pull request. `problem` is why. */
-export function describeUnpublished({ branchName, commitSha, pushed }, problem) {
-  return pushed
-    ? `the branch ${branchName} is pushed, but its pull request could not be opened: ${problem}`
-    : `finished on the local branch ${branchName} (${commitSha.slice(0, 12)}), but it could not be pushed: ${problem}`;
+/** Where finished work is while it is not public. `problem` is why. */
+function describeUnpublished({ kind, branchName, commitSha, pushed }, problem) {
+  if (pushed) {
+    return `the branch ${branchName} is pushed, but its pull request could not be opened: ${problem}`;
+  }
+  const what = kind === "round" ? "the last round of changes is " : "";
+  return `${what}finished on the local branch ${branchName} (${commitSha.slice(0, 12)}), but it could not be pushed: ${problem}`;
+}
+
+/**
+ * What becomes of finished work after a failed attempt to publish it. `isFinal`: another attempt
+ * would end the same way. `isHandedOver`: a person has to know. That is so at once when the push is
+ * refused, otherwise after `maxTries` cycles; Exodia goes on trying all the same, because it is free.
+ */
+export function assessFailure(publication, error, { problem, tries = 0, maxTries }) {
+  const isFinal = isDefinitiveGitRefusal(error);
+  const isHandedOver = isFinal || isPushDeclined(error) || tries >= maxTries;
+  // What git refuses is looked for on the local branch, wherever an earlier push got to.
+  const reason = describeUnpublished(isFinal ? { ...publication, pushed: false } : publication, problem);
+  const advice = isFinal
+    ? ". It would be refused again, so a person has to publish it"
+    : `. Exodia keeps trying${publication.kind === "round" ? "" : ", and takes over a pull request that a person opens for the branch"}`;
+  return { isFinal, isHandedOver, reason: isHandedOver ? `${reason}${advice}` : reason };
+}
+
+/** Whether a pull request is the one of this commit, and not of another branch with the same name. */
+export function holdsCommit(pullRequest, { commitSha, pushed, committedAt }) {
+  return (
+    isSameCommit(pullRequest.headCommit, commitSha) ||
+    // A person has added commits: the branch was Exodia's when the pull request was opened.
+    (pushed === true && Date.parse(pullRequest.createdAt) >= Date.parse(committedAt))
+  );
 }
 
 /**
@@ -12,8 +41,9 @@ export function describeUnpublished({ branchName, commitSha, pushed }, problem) 
  * away in between, the next run finishes the job from here instead of paying for the work again.
  *
  * `state` is "committed" until the pull request is open (`kind` "ticket") or the review is
- * answered (`kind` "round"), then "published". `commitSha` is the last commit Exodia made.
- * `tries` counts the cycles that could not publish it; `handedOver` says that a person was told.
+ * answered (`kind` "round"), then "published". `commitSha` is the last commit Exodia made, and
+ * `committedAt` when. `tries` counts the runs that could not publish it; `handedOver` says that a
+ * person was told.
  */
 export class PublicationStore {
   constructor(filePath) {

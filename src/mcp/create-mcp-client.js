@@ -18,6 +18,7 @@ export const defaultRetryableActions = Object.freeze([
   "listTicketComments",
   "listThreadReplies",
   "findOpenPullRequest",
+  "findClosedPullRequests",
   "getPullRequest",
   "listPullRequestComments",
   "listPullRequestStatuses",
@@ -75,19 +76,26 @@ function delay(timeout) {
   });
 }
 
-// llm_memory and llm-memory name the same server, so an allowlist written either way applies.
+/**
+ * The actions a server is limited to; an empty list allows them all. llm_memory and llm-memory name
+ * the same server, so an allowlist written either way applies.
+ */
+export function listAllowedActions(allowedActionsByServer, server) {
+  const alias = normalizeServerAlias(server);
+  return Object.entries(allowedActionsByServer ?? {})
+    .filter(([name]) => normalizeServerAlias(name) === alias)
+    .flatMap(([, actions]) => (Array.isArray(actions) ? actions : []));
+}
+
 function assertActionAllowed(allowedActionsByServer, server, action) {
   if (action === checkToolsAction) {
     return;
   }
-  const alias = normalizeServerAlias(server);
-  const allowed = Object.entries(allowedActionsByServer ?? {})
-    .filter(([name]) => normalizeServerAlias(name) === alias)
-    .flatMap(([, actions]) => (Array.isArray(actions) ? actions : []));
+  const allowed = listAllowedActions(allowedActionsByServer, server);
   if (allowed.length > 0 && !allowed.includes(action)) {
     throw createClientError(
       "MCP_ACTION_NOT_ALLOWED",
-      `MCP action ${server}.${action} is not allowed by bridge policy`
+      `MCP action ${server}.${action} is not allowed by bridge policy: add it to mcpBridge.allowedActionsByServer.${server}`
     );
   }
 }

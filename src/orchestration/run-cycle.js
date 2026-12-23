@@ -1,10 +1,11 @@
 import { existsSync } from "node:fs";
 import { runBudgetExhaustedCode } from "../agent-runtime/runtime-usage-ledger.js";
 import { PullRequestFollowUpService, trackPullRequests } from "../followup/follow-up-service.js";
+import { isPublishingBlocked } from "../mcp/service-outage.js";
 import { runLockHeldCode, withRunLock } from "../scheduling/run-lock.js";
 import { redactText } from "../security/redaction.js";
 import { createCycleId, CycleStore } from "./cycle-store.js";
-import { TicketIntake } from "./intake.js";
+import { closeInterruptedTickets, TicketIntake } from "./intake.js";
 import { PublicationResumer } from "./resume-publications.js";
 import { checkConnectedServers, createRunContext, createRunServices, recoverInterruptedRun } from "./run-context.js";
 import { summarizeQueue, WorkItemStore } from "./work-item-store.js";
@@ -27,7 +28,7 @@ function findIntakeBlocker({ publications, followUps, queue, ledger, unattended,
   if (abortSignal?.aborted) {
     return "stopping";
   }
-  if (publications.unavailable) {
+  if (isPublishingBlocked([...followUps.unpublished, ...publications.errors])) {
     return "pull_requests_not_opened";
   }
   if (followUps.unreadable > 0) {
@@ -77,9 +78,9 @@ async function recordSpending({ cycles, workItems, runId, ticketKey, costUsd, to
   }
 }
 
-async function closeInterruptedWork(cycles, workItems) {
+async function closeInterruptedWork({ config, cycles, workItems, emit }) {
   await cycles.closeInterrupted();
-  await workItems.closeInterrupted();
+  await closeInterruptedTickets({ workItems, emit, maxAttempts: config.unattended.maxAttemptsPerTicket });
 }
 
 async function runLockedCycle({ context, cycles, workItems, emit }) {
@@ -94,7 +95,7 @@ async function runLockedCycle({ context, cycles, workItems, emit }) {
     emit(event, { runId, ...fields });
   };
 
-  await closeInterruptedWork(cycles, workItems);
+  await closeInterruptedWork({ config, cycles, workItems, emit: track });
   await cycles.start(runId, context.startedAt);
   track("cycle.started", {});
 
@@ -123,7 +124,7 @@ async function runLockedCycle({ context, cycles, workItems, emit }) {
     followUps.worked.forEach((ticketKey) => worked.add(ticketKey));
 
     const publications = await new PublicationResumer({ context, services, workItems, emit: track }).run();
-    publications.worked.forEach((ticketKey) => worked.add(ticketKey));
+    publications.results.forEach(({ ticketKey }) => worked.add(ticketKey));
     await trackPullRequests({ records: await services.ticketMemoryAdapter.listRecords(), workItems });
 
     reasonCode = findIntakeBlocker({
@@ -196,13 +197,13 @@ function warnAboutStaleLock(logger) {
 }
 
 /** Tidies up after a run that was killed. Leaves everything alone while another run is alive. */
-export async function recoverInterruptedWork({ config, cycles, workItems, ...overrides }) {
+export async function recoverInterruptedWork({ config, cycles, workItems, emit = () => {}, ...overrides }) {
   const context = createRunContext({ config, runId: "recovery", unattended: true, ...overrides });
   try {
     await withRunLock(
       config.scheduling.lockFile,
       async () => {
-        await closeInterruptedWork(cycles, workItems);
+        await closeInterruptedWork({ config, cycles, workItems, emit });
         const { activeWorkFile, activeProcessesFile } = config.unattended;
         if (existsSync(activeWorkFile) || existsSync(activeProcessesFile)) {
           await recoverInterruptedRun(context, createRunServices(context));

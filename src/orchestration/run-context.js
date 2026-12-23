@@ -12,7 +12,7 @@ import { resolveRunLogPaths, RunLogStore } from "../logging/run-log-store.js";
 import { isDeferredError } from "../agent-runtime/runtime-usage-ledger.js";
 import { McpUnavailableError } from "../mcp/service-outage.js";
 import { checkToolsAction } from "../mcp/create-mcp-client.js";
-import { listNeededTools } from "./needed-tools.js";
+import { findForbiddenActions, listNeededTools } from "./needed-tools.js";
 import { FileMemoryStore } from "../memory/file-memory-store.js";
 import { ChildRegistry } from "../process/child-registry.js";
 import { TicketWorkflowStore } from "./ticket-workflow-store.js";
@@ -141,14 +141,18 @@ export function createRunServices(context) {
 }
 
 /**
- * Fails before any ticket is touched when nobody is signed in to Atlassian or a tool this run cannot
- * do without is not the one Exodia knows. Tickets and pull requests stay as they are and are taken
- * up by the next run. What the run can do without is only reported.
+ * Fails before any ticket is touched when nobody is signed in to Atlassian, or a tool this run cannot
+ * do without is forbidden by the configuration or is not the one Exodia knows. Tickets and pull
+ * requests stay as they are and are taken up by the next run. What the run can do without is only reported.
  */
 export async function checkConnectedServers(context, { mcpClient }) {
   const { config, logger } = context;
   if (config.mcpBridge?.mode !== "external") {
     return;
+  }
+  const forbidden = findForbiddenActions(context);
+  if (forbidden.length > 0) {
+    throw Object.assign(new Error(forbidden.map(({ problem }) => problem).join("; ")), { code: "MCP_ACTION_NOT_ALLOWED" });
   }
   const toolsByServer = new Map();
   for (const [adapter, tools] of Object.entries(listNeededTools(context))) {

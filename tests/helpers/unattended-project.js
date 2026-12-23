@@ -30,12 +30,19 @@ const describeUser = (name, accountId) => ({ display_name: name, account_id: acc
 
 /** The Bitbucket tools of the Atlassian server, on top of a state that is easy to write in a test. */
 function createBitbucketTools(state, origin) {
-  const findHead = (branch) => git(origin, "rev-parse", `refs/heads/${branch}`);
+  const heads = new Map();
+  // Bitbucket still knows the last commit of a branch that was deleted.
+  const findHead = async (branch) => {
+    const head = await git(origin, "rev-parse", `refs/heads/${branch}`).catch(() => heads.get(branch) ?? "");
+    heads.set(branch, head);
+    return head;
+  };
   const describe = async (entry) => ({
     id: entry.id,
     title: entry.title,
     description: entry.description,
     state: entry.state,
+    created_on: entry.created_on ?? new Date().toISOString(),
     source: { branch: { name: entry.source_branch }, commit: { hash: await findHead(entry.source_branch) }, repository: webRepository },
     destination: { branch: { name: entry.destination_branch }, repository: webRepository },
     links: { html: { href: entry.link } }
@@ -70,6 +77,7 @@ function createBitbucketTools(state, origin) {
         state: "OPEN",
         source_branch: args.sourceBranch,
         destination_branch: args.targetBranch,
+        created_on: new Date().toISOString(),
         link: `https://bitbucket.example.invalid/acme/web/pull-requests/${id}`
       };
       state.pullRequests.push(created);

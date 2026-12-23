@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { findTargetPolicyProblems } from "../execution/execution-service.js";
 import { looksLikeAccount, looksLikeAccountId } from "../interaction/interaction-contracts.js";
 import { assertRemoteRepository } from "../mcp/git-worktree.js";
 import { runGit } from "../process/run-git.js";
@@ -84,11 +85,20 @@ async function findRemoteProblem({ adapters = {} }, workspaceRoot) {
 const slackIdPattern = /^[UW][A-Z0-9]{6,}$/;
 
 export function checkExecutionPolicies(config = {}) {
+  const { execution = {}, verification = {}, adapters = {}, workflow = {}, interaction = {}, agentRuntime = {}, followUp = {} } = config;
+  // Also in a dry run, which these lists stop as well.
+  const targetProblems = execution.enabled
+    ? findTargetPolicyProblems(execution, {
+        repository: (adapters.bitbucket?.kind === "mock" && adapters.bitbucket.mock?.repository) || adapters.bitbucket?.mcp?.repoId,
+        baseBranch: execution.baseBranch
+      })
+    : [];
   if (!requestsRealExecution(config)) {
-    return [pass("policies", "dry run: nothing is written, pushed or opened")];
+    return targetProblems.length > 0
+      ? targetProblems.map((detail) => fail("policies", detail))
+      : [pass("policies", "dry run: nothing is written, pushed or opened")];
   }
 
-  const { execution = {}, verification = {}, adapters = {}, workflow = {}, interaction = {}, agentRuntime = {}, followUp = {} } = config;
   const isEmpty = (value) => !Array.isArray(value) || value.length === 0;
   const pathPrefixes = Object.values(verification.allowedPathPrefixesByRepo ?? {});
   const needsResponders = interaction.enabled || (workflow.humanApprovalPolicy ?? "skip") !== "skip";
@@ -97,6 +107,7 @@ export function checkExecutionPolicies(config = {}) {
     (entry) => !looksLikeAccount(entry) && !slackIdPattern.test(entry)
   );
   const problems = [
+    ...targetProblems,
     adapters.bitbucket?.kind !== "mcp" && 'adapters.bitbucket.kind must be "mcp"',
     execution.trustLevel !== "mcp-write" && 'execution.trustLevel must be "mcp-write"',
     !execution.allowRealPrs && "execution.allowRealPrs must be true",

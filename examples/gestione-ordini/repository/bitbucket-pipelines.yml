@@ -1,0 +1,10 @@
+image: mcr.microsoft.com/dotnet/sdk:10.0
+
+pipelines:
+  default:
+    - step:
+        name: Test
+        caches:
+          - dotnetcore
+        script:
+          - dotnet test

@@ -1,0 +1,79 @@
+{
+  "agentRuntime": {
+    "enabled": true,
+    "provider": "claude-code",
+    "workspaceRoot": "/path/to/worktree",
+    "requireTargetInstructions": true,
+    "budget": { "maxUsdPerRun": 5 },
+    "providers": {
+      "claude-code": {
+        "maxBudgetUsd": 2,
+        "envPassthrough": ["DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING", "DOTNET_ROOT", "DOTNET_CLI_TELEMETRY_OPTOUT"]
+      }
+    }
+  },
+  "adapters": {
+    "jira": {
+      "kind": "mcp",
+      "mcp": {
+        "server": "atlassian",
+        "cloudId": "your-site.atlassian.net",
+        "jql": "project = ORD AND labels = exodia AND statusCategory != Done ORDER BY key ASC"
+      }
+    },
+    "bitbucket": {
+      "kind": "mcp",
+      "mcp": {
+        "server": "atlassian",
+        "workspaceId": "your-workspace",
+        "repoId": "gestione-ordini",
+        "workspaceRoot": "/path/to/worktree"
+      }
+    }
+  },
+  "mcpBridge": {
+    "mode": "external",
+    "command": "node",
+    "args": ["./src/mcp/run-bridge.js", "--registry", "./config/codex.mcp.reference.toml"],
+    "timeoutMs": 90000,
+    "envPassthrough": ["ATLASSIAN_EMAIL", "ATLASSIAN_API_TOKEN"]
+  },
+  "targeting": {
+    "rules": [
+      {
+        "target": "gestione-ordini",
+        "repoTarget": "gestione-ordini",
+        "projectKeys": ["ORD"],
+        "feasibility": "feasible"
+      }
+    ]
+  },
+  "execution": {
+    "dryRun": true,
+    "trustLevel": "mcp-readonly",
+    "allowRealPrs": false,
+    "baseBranch": "main",
+    "allowedRepositories": ["gestione-ordini"],
+    "allowedBaseBranches": ["main"],
+    "workspaceRoot": "/path/to/worktree"
+  },
+  "verification": {
+    "allowedPathPrefixesByRepo": { "gestione-ordini": ["src", "tests"] },
+    "allowedCommandPrefixes": [["dotnet", "test"], ["dotnet", "build"]],
+    "envPassthrough": ["DOTNET_CLI_TELEMETRY_OPTOUT"],
+    "preflightCommands": [{ "label": "dotnet test", "command": "dotnet", "args": ["test"] }]
+  },
+  "interaction": {
+    "enabled": true,
+    "destinations": ["ticket"],
+    "allowedResponders": ["your-reviewer-account-id"]
+  },
+  "workflow": { "humanApprovalPolicy": "skip" },
+  "followUp": { "allowedReviewers": ["your-reviewer-account-id"] },
+  "unattended": {
+    "intervalMinutes": 15,
+    "maxOpenPullRequests": 5,
+    "maxTicketsPerCycle": 1
+  },
+  "logging": { "includeTimestamp": true, "file": { "enabled": true } }
+}

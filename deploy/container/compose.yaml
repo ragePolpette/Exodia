@@ -1,0 +1,98 @@
+# Exodia in containers. What this stops and what it does not: docs/CONTAINER.md
+#
+#   exodia    thinks, commits, publishes      credentials, network only through the proxy
+#   checks    runs the code of the target     no credentials, no network, code read-only
+#   proxy     lets exodia reach a few hosts   no credentials, no files
+#
+# Set in the environment or in deploy/container/.env:
+#   EXODIA_WORKTREE   folder of the clone Exodia works in
+#   EXODIA_CONFIG     configuration file        (default ./harness.json)
+#   EXODIA_STATE      folder for state and logs (default ./state)
+#   EXODIA_UID, EXODIA_GID   owner of the two folders (default 1000)
+name: exodia
+
+x-locked: &locked
+  user: "${EXODIA_UID:-1000}:${EXODIA_GID:-1000}"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  init: true
+  restart: unless-stopped
+  logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
+
+services:
+  exodia:
+    <<: *locked
+    # Off means off: a person starts it again, also after a restart of the machine.
+    restart: "no"
+    image: exodia-container
+    build: { context: ../.., dockerfile: deploy/container/Dockerfile, target: exodia }
+    command: [serve]
+    depends_on: [proxy, checks]
+    networks: [inside]
+    env_file: [{ path: credentials.env, required: false }]
+    environment:
+      HTTPS_PROXY: http://proxy:3128
+      NODE_USE_ENV_PROXY: "1"
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+      DISABLE_AUTOUPDATER: "1"
+      # Otherwise every request through the proxy repeats a warning about an experimental feature.
+      NODE_NO_WARNINGS: "1"
+    volumes:
+      - { type: bind, source: "${EXODIA_WORKTREE:?folder of the clone Exodia works in}", target: /work, bind: { create_host_path: false } }
+      - { type: bind, source: "${EXODIA_STATE:-./state}", target: /exodia/data, bind: { create_host_path: false } }
+      - { type: bind, source: "${EXODIA_CONFIG:-./harness.json}", target: /exodia/harness.json, read_only: true, bind: { create_host_path: false } }
+      - { type: volume, source: checks-socket, target: /run/checks, read_only: true }
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+      - /home/exodia:size=256m,mode=0700,uid=${EXODIA_UID:-1000},gid=${EXODIA_GID:-1000}
+    mem_limit: 2g
+    memswap_limit: 2g
+    pids_limit: 256
+    cpus: 2
+    stop_grace_period: 60s
+
+  checks:
+    <<: *locked
+    image: exodia-container-checks
+    build: { context: ../.., dockerfile: deploy/container/Dockerfile, target: checks }
+    network_mode: none
+    environment:
+      CHECK_TIMEOUT_SECONDS: "900"
+    volumes:
+      - { type: bind, source: "${EXODIA_WORKTREE:?folder of the clone Exodia works in}", target: /source, read_only: true, bind: { create_host_path: false } }
+      - { type: volume, source: checks-socket, target: /run/checks }
+    tmpfs:
+      # The copy each check works on. It counts as memory of this container.
+      - /work:exec,size=2g,mode=0700,uid=${EXODIA_UID:-1000},gid=${EXODIA_GID:-1000}
+      - /tmp:exec,size=1g,mode=1777
+    mem_limit: 4g
+    memswap_limit: 4g
+    pids_limit: 512
+    cpus: 2
+
+  proxy:
+    <<: *locked
+    image: exodia-container-proxy
+    build: { context: ../.., dockerfile: deploy/container/Dockerfile, target: proxy }
+    networks: [inside, outside]
+    environment:
+      # Exact names, port 443. Each one is also a place where data can go: keep the list short.
+      ALLOWED_HOSTS: "${EXODIA_ALLOWED_HOSTS:-api.anthropic.com mcp.atlassian.com bitbucket.org}"
+    mem_limit: 128m
+    memswap_limit: 128m
+    pids_limit: 64
+    cpus: 0.5
+
+networks:
+  inside:
+    internal: true
+    driver_opts:
+      # Otherwise services that listen on the host could be reached from inside. Docker 28 or later.
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  outside: {}
+
+volumes:
+  # Holds one socket, through which exodia asks checks to run a command.
+  checks-socket:
+    driver_opts: { type: tmpfs, device: tmpfs, o: "size=64k,mode=0700,uid=${EXODIA_UID:-1000},gid=${EXODIA_GID:-1000}" }

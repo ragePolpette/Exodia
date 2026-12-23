@@ -1,0 +1,70 @@
+name: Container
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    paths:
+      - 'deploy/**'
+      - 'demo/**'
+      - 'src/**'
+      - 'package*.json'
+      - 'tests/container-*'
+      - '.github/workflows/container.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  container:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: deploy/container
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # No credentials anywhere in this job. The two folders belong to the user of the containers.
+      - name: Prepare an empty worktree and state folder
+        run: |
+          mkdir -p "$RUNNER_TEMP/work" "$RUNNER_TEMP/state"
+          {
+            echo "EXODIA_WORKTREE=$RUNNER_TEMP/work"
+            echo "EXODIA_STATE=$RUNNER_TEMP/state"
+            echo "EXODIA_CONFIG=$PWD/harness.config.example.json"
+            echo "EXODIA_UID=$(id -u)"
+            echo "EXODIA_GID=$(id -g)"
+          } >> "$GITHUB_ENV"
+          docker version --format 'Docker {{.Server.Version}}'
+      - run: docker compose build
+      # Scripted agent: no model is called. Its npm test runs in the container for checks.
+      - name: The scripted demo, under the same restrictions as real use
+        run: docker compose run --rm --entrypoint node exodia demo/run-demo.js --out /work
+      - name: The tests of the demo ran in the container for checks
+        run: |
+          docker compose logs --no-log-prefix checks | tee checks.log
+          grep -q '"command":\["npm","test"\],"exitCode":0' checks.log
+      - name: What the containers prevent
+        run: ./prove.sh
+      # A proof that cannot fail proves nothing.
+      - name: The same proof fails in a container without the restrictions
+        run: |
+          if docker run --rm --entrypoint node exodia-container deploy/container/prove.js exodia; then
+            echo "::error::the proof passes without the restrictions"
+            exit 1
+          fi
+      - name: A configuration that runs code next to the credentials does not start
+        run: |
+          sed 's/"npm"/"node"/' harness.config.example.json > "$RUNNER_TEMP/unsafe.json"
+          status=0
+          EXODIA_CONFIG="$RUNNER_TEMP/unsafe.json" docker compose run --rm exodia cycle || status=$?
+          test "$status" -eq 2
+      - name: Logs
+        if: always()
+        run: docker compose logs proxy checks
+      - run: docker compose down --volumes
+        if: always()

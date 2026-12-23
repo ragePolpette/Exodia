@@ -116,6 +116,7 @@ export class VerificationService {
       allowedPathPrefixesByRepo: config.allowedPathPrefixesByRepo ?? {},
       allowDeletedTestFiles: config.allowDeletedTestFiles === true,
       preflightCommands: config.preflightCommands ?? [],
+      allowNoChecks: config.allowNoChecks === true,
       allowedCommandPrefixes: config.allowedCommandPrefixes ?? [],
       envPassthrough: Array.isArray(config.envPassthrough) ? config.envPassthrough : [],
       preflightTimeoutMs: positiveNumber(config.preflightTimeoutMs, defaultPreflightTimeoutMs),

@@ -234,6 +234,7 @@ export async function createUnattendedProject(t, { scenario = {}, tickets, overr
     verification: {
       allowedPathPrefixesByRepo: { "public-web": ["src"] },
       allowedCommandPrefixes: [["node", "--version"]],
+      allowNoChecks: true,
       sensitiveScan: { enabled: false }
     },
     workflow: { enabled: true, stateFile: "./data/workflow.json", humanApprovalPolicy: "skip" },

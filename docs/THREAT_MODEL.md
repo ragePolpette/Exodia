@@ -74,6 +74,7 @@ A model can be wrong, over-eager, or steered by what it reads. Exodia does not r
 | Its tools cannot read `.env`, `.npmrc`, `.git/config` or `*.pem`, nor edit those, `.git/` or `EXODIA.md` | [`unattended-units`](../tests/unattended-units.test.js): "the agent may neither read keys nor change git's own files" |
 | Commits it makes are not published | [`git-guards`](../tests/git-guards.test.js): "commits made during the work are never published", "a follow-up round does not publish them either" |
 | Exodia runs the configured checks itself, on the files as they will be committed | [`git-guards`](../tests/git-guards.test.js): "the checks see the files as the tests left them" |
+| Without a configured check there is no real execution, unless the configuration says so | [`doctor`](../tests/doctor.test.js): "real execution without any check needs a setting that says so" |
 | It cannot merge, approve, decline or delete anything in Bitbucket, whatever the server offers | [`atlassian-bridge`](../tests/atlassian-bridge.test.js): "tools that merge, approve, decline, commit, delete or start pipelines cannot be called" |
 | It cannot grant itself more paid rounds | [`git-guards`](../tests/git-guards.test.js): "the model cannot raise the number of paid rounds" |
 | Symbolic links and submodules that a change adds or alters are never published | [`change-review`](../tests/change-review.test.js): "a symbolic link that the agent adds is not published", "the commit and the push refuse links and submodules too" |
@@ -86,7 +87,7 @@ A model can be wrong, over-eager, or steered by what it reads. Exodia does not r
 
 - The rules about unreadable files bind the agent's own tools, not the programs it starts. See section 5.
 - The restrictions are enforced by the Claude Code CLI. Exodia checks that the flags exist, not that the CLI keeps its word.
-- Exodia runs tests of its own only if you configure `verification.preflightCommands`. The list is empty by default.
+- With `verification.allowNoChecks` Exodia runs no tests of its own. Without it, real execution refuses to start when `verification.preflightCommands` is empty.
 - The agent can weaken a test inside an allowed path so that it passes, for example with a weaker assertion. Exodia names removed and skipped cases, as far as it recognizes them in the common languages; it does not judge what a test checks. Look at test changes when you review.
 - Test files are recognized by their name and folder. A test in an unusual place can be deleted unnoticed.
 - These restrictions are for the `claude-code` provider. The others have different ones or none; see [CONFIGURATION.md](CONFIGURATION.md#other-providers).
@@ -146,7 +147,7 @@ If tickets can be written by people you do not trust with a shell on your machin
 
 - run Exodia under a user account that owns nothing else
 - run it in a container or a virtual machine with only the worktree inside, and limit its network to the services it needs
-- set `agentRuntime.providers["claude-code"].allowCommands` to `false` and leave `preflightCommands` empty, so that nothing the agent writes is executed locally, and let your CI run the tests
+- set `agentRuntime.providers["claude-code"].allowCommands` to `false`, leave `preflightCommands` empty and set `verification.allowNoChecks`, so that nothing the agent writes is executed locally, and let your CI run the tests
 
 ### Pushing past Exodia
 

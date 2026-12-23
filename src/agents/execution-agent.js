@@ -704,6 +704,7 @@ export class ExecutionAgent {
     await this.bitbucketAdapter.assertNoMergePolicy();
     return this.service.resolveMode({
       executionConfig: this.executionConfig,
+      verificationConfig: this.verificationService.config,
       bitbucketKind: this.bitbucketAdapter.kind,
       bitbucketAdapter: this.bitbucketAdapter
     });

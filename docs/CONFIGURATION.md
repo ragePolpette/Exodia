@@ -113,7 +113,7 @@ For Claude Code, llm-memory, Jira and one Bitbucket repository. Copy it to `conf
 Three choices in it are worth a second look:
 
 - The JQL asks for a label, so that Exodia sees only tickets a person has chosen for it. This is the simplest control over what it works on.
-- `preflightCommands` is empty unless you set it. Without it Exodia runs no tests of its own before it opens a pull request.
+- `preflightCommands` are the tests that Exodia runs itself before it opens a pull request. Real execution refuses to start without any, unless you set `verification.allowNoChecks`.
 - `allowedPathPrefixesByRepo` should not contain places where a change acts outside the program itself: CI definitions, `package.json`, deployment scripts.
 
 On Windows write paths with double backslashes, for example `"C:\\work\\shop"`.
@@ -132,7 +132,7 @@ Run a few cycles in dry-run and read the plans. Then change three values under `
 }
 ```
 
-Run `doctor` again. In real mode it also fails when the path allowlist, the command allowlist or the Bitbucket adapter is missing, or when the worktree is dirty. It warns when a list of people is empty or contains something that is no account id, and when spending has no limit.
+Run `doctor` again. In real mode it also fails when the path allowlist, the command allowlist or the Bitbucket adapter is missing, or when the worktree is dirty. It fails when git does not know who commits, and when no check is configured. It runs the configured checks once on the worktree as it is, and warns when they do not pass there; this takes as long as your tests do. It also warns when a list of people is empty or contains something that is no account id, and when spending has no limit.
 
 The option `--real-run` only turns dry-run off for one command. It does not replace the other two settings. `--dry-run` always wins over the file.
 
@@ -280,6 +280,7 @@ Under `agentRuntime.providers["claude-code"]`:
 | `verification.allowedPathPrefixesByRepo` | `{}` | allowed folders and files per repository; `default` applies to the others; nothing is allowed without an entry |
 | `verification.allowedCommandPrefixes` | `npm test`, `npm run lint`, `node --test` | commands the agent and the preflight may run |
 | `verification.preflightCommands` | `[]` | checks Exodia runs: `label`, `command`, `args`, `cwd`, `timeoutMs`, `allowedExitCodes`, `enabled` |
+| `verification.allowNoChecks` | `false` | `true` lets real execution work without any of these commands |
 | `verification.preflightTimeoutMs` | `300000` | time limit of one command |
 | `verification.preflightMaxBufferBytes` | `10485760` | output limit of one command |
 | `verification.envPassthrough` | `[]` | additional variables for these commands |

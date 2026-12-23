@@ -19,6 +19,10 @@ export function requestsRealExecution(config = {}) {
   return config.execution?.enabled !== false && (config.execution?.dryRun ?? config.dryRun) === false;
 }
 
+export function resolveTargetRoot({ execution, agentRuntime, adapters }) {
+  return execution?.workspaceRoot || adapters?.bitbucket?.mcp?.workspaceRoot || agentRuntime?.workspaceRoot || "";
+}
+
 export async function checkGit() {
   try {
     return pass("git", await runGit(process.cwd(), ["--version"]));
@@ -31,7 +35,7 @@ export async function checkWorkspace(config, { repositoryRoot = exodiaRepository
   const real = requestsRealExecution(config);
   const executionRoot = config.execution?.workspaceRoot || config.adapters?.bitbucket?.mcp?.workspaceRoot || "";
   const runtimeRoot = config.agentRuntime?.workspaceRoot || "";
-  const workspaceRoot = executionRoot || runtimeRoot;
+  const workspaceRoot = resolveTargetRoot(config);
   const usesWorktree = real || (config.agentRuntime?.enabled && config.agentRuntime.provider === "claude-code");
 
   if (!workspaceRoot) {

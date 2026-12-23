@@ -188,6 +188,7 @@ cron has a short `PATH`: `claude`, `git` and `npm` must be on it.
 | `needs_human`, `GIT_SETTINGS_CHANGED` | the agent or a check changed the git settings of the worktree that the reason names, or you did while Exodia worked. They are back as they were. What was there is kept next to the file, with the ending `.exodia-replaced` |
 | `blocked`, changed paths outside allowlist | the change needs a folder that `allowedPathPrefixesByRepo` does not contain |
 | `blocked`, symbolic links and submodules are never published | the change adds or alters one. Make that change yourself |
+| `doctor` warns that the checks do not pass without any change | run the command in the worktree. Often its dependencies are not installed, or a test fails on the base branch: Exodia would stop every ticket there |
 | `blocked`, secret scan failed | the reason names the file and the line. If the value is harmless, such as an example key, put it into `verification.secretScan.allowedValues` |
 | `needs_human`, the change deletes tests | decide whether the tests may go. Delete them yourself, or set `verification.allowDeletedTestFiles` |
 | A ticket stopped and has no comment that says why | `workflow.commentOnStop` is off, the run was a dry run, or Jira refused the comment: the log says so. A refused comment is tried again by the next cycles |

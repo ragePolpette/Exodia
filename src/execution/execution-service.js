@@ -14,6 +14,14 @@ export function findTargetPolicyProblems({ allowedRepositories, allowedBaseBranc
   ].filter(Boolean);
 }
 
+/** Empty when checks are configured, or when the configuration says that none are wanted. */
+export function describeMissingChecks({ preflightCommands, allowNoChecks } = {}) {
+  const active = (preflightCommands ?? []).filter((command) => command?.enabled !== false);
+  return active.length > 0 || allowNoChecks === true
+    ? ""
+    : "verification.preflightCommands is empty: real execution needs at least one check, or verification.allowNoChecks = true";
+}
+
 export class ExecutionService {
   resolveTrustLevel({ executionConfig, bitbucketKind }) {
     const trustLevel =
@@ -53,7 +61,7 @@ export class ExecutionService {
     }
   }
 
-  resolveMode({ executionConfig, bitbucketKind, bitbucketAdapter }) {
+  resolveMode({ executionConfig, verificationConfig, bitbucketKind, bitbucketAdapter }) {
     if (!executionConfig.enabled) {
       return {
         mode: "disabled",
@@ -79,6 +87,10 @@ export class ExecutionService {
 
     if (!executionConfig.allowRealPrs) {
       throw new Error("Real execution requires execution.allowRealPrs = true");
+    }
+    const missingChecks = describeMissingChecks(verificationConfig);
+    if (missingChecks) {
+      throw new Error(missingChecks);
     }
 
     return {

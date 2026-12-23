@@ -11,7 +11,9 @@ import { loadConfig } from "../src/config/load-config.js";
 import { renderDoctorReport, runDoctor } from "../src/doctor/doctor-service.js";
 import { requiredToolsByAdapter } from "../src/doctor/mcp-checks.js";
 import { checkExecutionPolicies, checkWorkspace } from "../src/doctor/workspace-checks.js";
+import { ExecutionService } from "../src/execution/execution-service.js";
 import { listServerTools } from "../src/mcp/list-server-tools.js";
+import { withRunLock } from "../src/scheduling/run-lock.js";
 import { atlassianSchemas, startFakeAtlassian } from "./helpers/fake-atlassian.js";
 import { createFakeClaude, createTargetWorktree, git } from "./helpers/fake-claude.js";
 
@@ -254,4 +256,79 @@ test("the doctor command prints JSON and exits 1 on failure", async () => {
   assert.equal(passed.result.status, "passed");
   assert.equal(failed.code, 1);
   assert.equal(failed.result.status, "failed");
+});
+
+const withChecks = (command, extras = {}) => ({
+  verification: {
+    allowedPathPrefixesByRepo: { default: ["src"] },
+    allowedCommandPrefixes: [["node"]],
+    preflightCommands: [{ label: "tests", command: "node", args: ["-e", command] }],
+    ...extras
+  }
+});
+
+test("the doctor runs the configured checks on the clean worktree, and a failure is a warning", async () => {
+  const passing = await runDoctor((await claudeCodeConfig(withChecks(""))).config);
+  assert.equal(find(passing, "checks")[0].status, "pass");
+  assert.match(find(passing, "checks")[0].detail, /^they pass without any change \(main at [0-9a-f]+\)$/);
+
+  const { config, workspaceRoot } = await claudeCodeConfig(
+    withChecks('require("fs").writeFileSync("report.txt", "x"); console.log("2 tests failed"); process.exit(1)')
+  );
+  const failing = await runDoctor(config);
+  assert.equal(failing.status, "passed");
+  const [problem, leftovers] = find(failing, "checks");
+  assert.equal(problem.status, "warn");
+  assert.match(problem.detail, /do not pass without any change \(main at [0-9a-f]+\).*2 tests failed/);
+  assert.match(leftovers.detail, /leave 1 changed or new file/);
+  assert.equal(await git(workspaceRoot, "status", "--porcelain"), "", "the next cycle finds a clean worktree");
+});
+
+test("the checks are not tried in a dirty worktree, nor while Exodia works in it", async () => {
+  const { config, workspaceRoot } = await claudeCodeConfig(withChecks('require("fs").writeFileSync("ran.txt", "x")'));
+  await withRunLock(config.scheduling.lockFile, async () => {
+    assert.match(find(await runDoctor(config), "checks")[0].detail, /not tried: Exodia is at work/);
+  });
+  await writeFile(path.join(workspaceRoot, "mine.txt"), "x");
+  assert.match(find(await runDoctor(config), "checks")[0].detail, /not tried: they need a clean worktree/);
+  assert.equal(await git(workspaceRoot, "status", "--porcelain"), "?? mine.txt");
+});
+
+test("real execution without any check needs a setting that says so", async () => {
+  const real = { execution: { enabled: true, dryRun: false } };
+  const checks = async (verification) => {
+    const { config, workspaceRoot } = await claudeCodeConfig({ verification });
+    const execution = { ...config.execution, ...real.execution, workspaceRoot };
+    return find(await runDoctor({ ...config, execution }), "checks")[0];
+  };
+  assert.match((await checks({})).detail, /preflightCommands is empty/);
+  assert.equal((await checks({})).status, "fail");
+  assert.equal((await checks({ preflightCommands: [{ command: "node", enabled: false }] })).status, "fail");
+  assert.equal((await checks({ allowNoChecks: true })).status, "warn");
+
+  const service = new ExecutionService();
+  const resolve = (verificationConfig) =>
+    service.resolveMode({
+      executionConfig: { enabled: true, dryRun: false, trustLevel: "mcp-write", allowRealPrs: true },
+      verificationConfig,
+      bitbucketKind: "mcp",
+      bitbucketAdapter: {}
+    });
+  assert.throws(() => resolve({ preflightCommands: [] }), /real execution needs at least one check/);
+  assert.equal(resolve({ allowNoChecks: true }).mode, "real");
+});
+
+test("the doctor says when git does not know who commits", async (t) => {
+  const { config, workspaceRoot } = await claudeCodeConfig();
+  assert.equal(find(await runDoctor(config), "git:identity")[0].status, "pass");
+
+  // A name git refuses hides the one of the user who runs the tests.
+  await git(workspaceRoot, "config", "user.name", "<>");
+  const names = ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"];
+  const kept = names.map((name) => [name, process.env[name]]);
+  names.forEach((name) => delete process.env[name]);
+  t.after(() => kept.filter(([, value]) => value !== undefined).forEach(([name, value]) => (process.env[name] = value)));
+  assert.equal(find(await runDoctor(config), "git:identity")[0].status, "warn");
+  const real = { ...config, execution: { ...config.execution, dryRun: false } };
+  assert.match(find(await runDoctor(real), "git:identity").find(({ status }) => status === "fail").detail, /does not know who commits/);
 });

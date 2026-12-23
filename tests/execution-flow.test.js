@@ -19,6 +19,7 @@ async function createGitWorkspace(prefix = "exodia-execution-git-") {
 }
 
 const realModeVerificationConfig = {
+  allowNoChecks: true,
   allowedPathPrefixesByRepo: { "core-app": ["src"] },
   allowedCommandPrefixes: [["npm", "test"]]
 };

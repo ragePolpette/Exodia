@@ -2,6 +2,7 @@ import { createBridgeEnv } from "../security/bridge-credentials.js";
 import { fail, pass } from "./check-result.js";
 import { checkMcpServers } from "./mcp-checks.js";
 import { checkRuntime } from "./runtime-checks.js";
+import { checkGitIdentity, checkTargetChecks } from "./target-checks.js";
 import { checkExecutionPolicies, checkGit, checkWorkspace } from "./workspace-checks.js";
 
 const minimumNodeMajor = 22;
@@ -12,6 +13,11 @@ function checkNode(version) {
     : fail("node", `node ${version} is too old, ${minimumNodeMajor} or later is required`);
 }
 
+async function checkTarget(config) {
+  const workspace = await checkWorkspace(config);
+  return [workspace, ...(await checkGitIdentity(config)), ...(await checkTargetChecks(config, workspace))];
+}
+
 export async function runDoctor(
   config,
   { probe = false, processEnv = process.env, cwd = process.cwd(), listTools, nodeVersion = process.versions.node } = {}
@@ -20,7 +26,7 @@ export async function runDoctor(
     checkNode(nodeVersion),
     checkGit(),
     checkRuntime(config, { probe, processEnv }),
-    checkWorkspace(config),
+    checkTarget(config),
     checkExecutionPolicies(config),
     checkMcpServers(config, { cwd, processEnv: createBridgeEnv(processEnv), listTools })
   ]);

@@ -41,7 +41,7 @@ Exodia has no server of its own and sends no usage data to its authors.
 | **Requests to Atlassian**: JQL, keys of tickets, the sign-in | Atlassian's MCP server, `mcp.atlassian.com` | not verified | the rights of the account you give to Exodia | [`codex.mcp.reference.toml`](../config/codex.mcp.reference.toml) |
 | **Questions in Slack** | Slack | according to your workspace | off unless `interaction.transports.slack.enabled` | [`interaction-service.js`](../src/interaction/interaction-service.js) |
 | **Diagnostic queries**, only with `adapters.llmSqlDb` | your database server. The result can enter the prompt | according to your database | off by default | [Configuration](CONFIGURATION.md#services) |
-| **What the tests send.** The tests are code the agent may just have written, and they can use the network | anybody | unknown | a container or a machine with limited network; `allowCommands: false` and no `preflightCommands` | [Threat model](THREAT_MODEL.md#5-agent-written-code-run-by-npm-test) |
+| **What the tests send.** The tests are code the agent may just have written, and they can use the network | anybody | unknown | a container or a machine with limited network; `allowCommands: false` and `verification.allowNoChecks` without `preflightCommands` | [Threat model](THREAT_MODEL.md#5-agent-written-code-run-by-npm-test) |
 
 ### llm-memory and embeddings
 

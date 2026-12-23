@@ -80,6 +80,7 @@ function createAgent({
   workspaceRoot,
   dryRun = false,
   verificationConfig = {
+    allowNoChecks: true,
     allowedPathPrefixesByRepo: { "core-app": ["src"] },
     allowedCommandPrefixes: [["npm", "test"]]
   },

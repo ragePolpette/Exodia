@@ -188,15 +188,16 @@ test("a killed cycle leaves its cost in the totals", async (t) => {
   await assert.rejects(project.cycle());
   finish.mock.restore();
 
+  // One call for each phase: analysis, audit, implementation, verification.
   const running = (await project.cycles.read()).runs[0];
-  assert.deepEqual([running.status, running.costUsd], ["running", 0.05]);
-  assert.equal((await project.workItems.get("WEB-1")).costUsd, 0.05);
+  assert.deepEqual([running.status, running.costUsd], ["running", 0.04]);
+  assert.equal((await project.workItems.get("WEB-1")).costUsd, 0.04);
   await project.cycle();
 
   const { runs, spentTotalUsd, spentByDay } = await project.cycles.read();
   assert.equal(runs[1].status, "interrupted");
-  assert.equal(spentTotalUsd, 0.05);
-  assert.deepEqual(Object.values(spentByDay), [0.05]);
+  assert.equal(spentTotalUsd, 0.04);
+  assert.deepEqual(Object.values(spentByDay), [0.04]);
 });
 
 test("what the agent left running ends with its call, also in a session of its own", { skip: process.platform !== "linux" }, async (t) => {

@@ -7,7 +7,7 @@ on:
     branches: [main]
 
 jobs:
-  test:
+  checks:
     strategy:
       fail-fast: false
       matrix:
@@ -25,3 +25,25 @@ jobs:
       - run: npm test
       # The whole unattended loop with a scripted agent: no credentials, no cost.
       - run: npm run demo
+
+  # Not part of the required job below: a new advisory turns it red without any change here.
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm audit
+
+  # The branch protection of main requires a job of this name. A skipped job would count as passed,
+  # so it always runs and looks at the result itself.
+  test:
+    if: ${{ always() }}
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: exit 1
+        if: ${{ needs.checks.result != 'success' }}

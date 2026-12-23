@@ -29,7 +29,7 @@ export const defaultForbiddenRegexPatterns = Object.freeze([
 const defaultSensitiveScan = {
   enabled: false,
   workspaceRoot: "",
-  includePaths: ["src", "tests", "config", "demo", "docs", "README.md", "SECURITY.md", "package.json"],
+  includePaths: ["src", "tests", "config", "demo", "deploy", "docs", "examples", "README.md", "SECURITY.md", "package.json"],
   forbiddenLiteralPatterns: [],
   forbiddenRegexPatterns: [...defaultForbiddenRegexPatterns],
   exampleFiles: [

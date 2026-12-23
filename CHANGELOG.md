@@ -163,5 +163,9 @@ All notable changes to this project are documented in this file.
 
 ### Tooling
 
+- `npm audit` reports nothing: the lock file has the fixed versions. The direct dependencies stay in their major version; two packages below them, `@hono/node-server` and `minimatch`, have fixes only in the next one, which their users accept.
+- CI has a job `audit`, and a job `test` that stands for the whole matrix of systems, for the branch protection. The matrix is called `checks`.
+- The slowest test files are split, so that CI runs their parts side by side.
+- The hygiene check of this repository also reads `deploy/` and `examples/`.
 - Added ESLint with a minimal flat config (`npm run lint`), executed in CI before the test suite.
 - `package-lock.json` updated with the development dependencies; CI keeps using `npm ci`.

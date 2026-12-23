@@ -59,7 +59,7 @@ export class TriageService {
         return {
           ...existingRecord,
           status_decision: "skipped_already_rejected",
-          short_reason: "ticket already rejected and no new recheck conditions found",
+          short_reason: existingRecord.short_reason || "ticket already rejected and no new recheck conditions found",
           last_outcome: existingRecord.last_outcome || "not_feasible",
           execution_eligible: false
         };
@@ -81,7 +81,8 @@ export class TriageService {
         return {
           ...existingRecord,
           status_decision: "skipped_already_needs_review",
-          short_reason: "ticket already skipped for low confidence or review and no new recheck conditions found",
+          short_reason:
+            existingRecord.short_reason || "ticket already skipped for low confidence or review and no new recheck conditions found",
           last_outcome: existingRecord.last_outcome || "needs_review",
           execution_eligible: false
         };
@@ -90,7 +91,7 @@ export class TriageService {
       if (existingRecord.status_decision === "blocked") {
         return {
           ...existingRecord,
-          short_reason: "ticket remains blocked until recheck conditions change",
+          short_reason: existingRecord.short_reason || "ticket remains blocked until recheck conditions change",
           execution_eligible: false
         };
       }
@@ -112,7 +113,7 @@ export class TriageService {
         status_decision: "blocked",
         confidence: mapping.confidence ?? 0.45,
         short_reason:
-          blockers.length > 0 ? `blocked by ${blockers.join(", ")}` : "ticket is currently blocked",
+          blockers.length > 0 ? `blocked by ${blockers.join(", ")}` : "the targeting rules mark this ticket as blocked",
         implementation_hint: mapping.implementationHint ?? "",
         branch_name: "",
         pr_url: "",
@@ -130,7 +131,7 @@ export class TriageService {
         repo_target: mapping.repoTarget,
         status_decision: "not_feasible",
         confidence: mapping.confidence ?? 0.31,
-        short_reason: "requirements do not look safely automatable in current harness",
+        short_reason: mapping.agentReason || "the targeting rules mark this ticket as not feasible",
         implementation_hint: mapping.implementationHint ?? "",
         branch_name: "",
         pr_url: "",
@@ -151,7 +152,7 @@ export class TriageService {
         repo_target: mapping.repoTarget,
         status_decision: "feasible_low_confidence",
         confidence: mapping.confidence ?? 0.55,
-        short_reason: "ticket looks feasible but mapping confidence is still low",
+        short_reason: mapping.agentReason || "the targeting rules alone do not say clearly enough what to change",
         implementation_hint: mapping.implementationHint ?? "",
         branch_name: "",
         pr_url: "",

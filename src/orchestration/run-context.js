@@ -15,6 +15,7 @@ import { checkToolsAction } from "../mcp/create-mcp-client.js";
 import { findForbiddenActions, listNeededTools } from "./needed-tools.js";
 import { FileMemoryStore } from "../memory/file-memory-store.js";
 import { ChildRegistry } from "../process/child-registry.js";
+import { StopNotices } from "./stop-notices.js";
 import { TicketWorkflowStore } from "./ticket-workflow-store.js";
 import { WorkItemStore } from "./work-item-store.js";
 
@@ -135,6 +136,7 @@ export function createRunServices(context) {
     workflowStore,
     interactionService,
     executionAgent,
+    stopNotices: new StopNotices({ config, jiraAdapter: adapters.jira, executionAgent, logger }),
     publications,
     childRegistry,
     mcpClient

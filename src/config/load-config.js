@@ -256,7 +256,8 @@ const defaultConfig = {
   workflow: {
     enabled: true,
     stateFile: "./data/workflow-state.json",
-    humanApprovalPolicy: "skip"
+    humanApprovalPolicy: "skip",
+    commentOnStop: true
   },
   targeting: resolveTargetingConfig(),
   mcpBridge: {

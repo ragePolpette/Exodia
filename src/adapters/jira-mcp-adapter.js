@@ -1,5 +1,6 @@
 import { normalizeInteractionResponse } from "../interaction/interaction-contracts.js";
 import { normalizeSupportTicket } from "../tickets/normalize-support-ticket.js";
+import { buildStopComment } from "../tickets/stop-comment.js";
 import { buildPullRequestTicketComment } from "../tickets/pull-request-comment.js";
 
 export class McpJiraAdapter {
@@ -90,6 +91,16 @@ export class McpJiraAdapter {
         "ticket"
       )
     );
+  }
+
+  async postStopComment(ticket, stop) {
+    const body = buildStopComment(stop);
+    const response = await this.client.request({
+      server: this.options.server,
+      action: "addTicketComment",
+      payload: { cloudId: this.options.cloudId, ticketKey: ticket.key, body }
+    });
+    return { commentId: `${response?.commentId ?? response?.id ?? ""}`.trim(), body, ticketKey: ticket.key };
   }
 
   async postPullRequestComment(ticket, pullRequest, context = {}) {

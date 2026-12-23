@@ -203,7 +203,7 @@ test("agent runtime config preserves explicit workspace root", () => {
   assert.equal(normalized.workspaceRoot, "C:/path/to/target-worktree");
 });
 
-test("analysis normalization repairs contradictory feasible blocked runtime output", () => {
+test("an analysis that says blocked stays blocked, whatever else it says", () => {
   const normalized = normalizeAnalysisResult({
     status: "blocked",
     feasibility: "feasible",
@@ -216,8 +216,7 @@ test("analysis normalization repairs contradictory feasible blocked runtime outp
     questions: []
   });
 
-  assert.equal(normalized.status, "proposal_ready");
-  assert.equal(normalized.feasibility, "feasible");
+  assert.equal(normalized.status, "blocked");
 });
 
 test("analysis normalization routes blocking questions to human review", () => {

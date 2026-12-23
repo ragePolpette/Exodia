@@ -59,16 +59,22 @@ function describeVerification(entry) {
       retry: retryFor(entry.runtimeFailure)
     });
   }
+  if (entry.needsHuman) {
+    return result("audit", "needs_human", entry.reason, { reasonCode: entry.reasonCode });
+  }
   return result("audit", entry.status === "needs_review" ? "needs_human" : entry.status, entry.reason);
 }
 
 function describeTriage(entry) {
   const decision = entry?.status_decision ?? "";
   if (entry?.runtime_failure && decision.startsWith("feasible")) {
-    return result("triage", "failed", "the ticket could not be analyzed", {
+    return result("triage", "failed", `the ticket could not be analyzed: ${entry.runtime_failure_message || entry.runtime_failure}`, {
       reasonCode: entry.runtime_failure,
       retry: retryFor(entry.runtime_failure)
     });
+  }
+  if (entry?.needs_human) {
+    return result("triage", "needs_human", entry.short_reason, { reasonCode: entry.needs_human });
   }
   const status = triageStatuses[decision] ?? (isDeferredStatus(decision) ? decision : "triage_skipped");
   return result("triage", status, entry?.short_reason);
@@ -103,7 +109,9 @@ export function describeTicketResult({ summary, ticketKey, awaiting = false }) {
     described =
       approval?.state === "awaiting_human_approval" && !approval.approval.interactionId
         ? describeUndeliveredApproval(summary.dryRun)
-        : describeTriage(triage);
+        : approval?.approval.status === "rejected"
+          ? result("triage", "blocked", "an authorized person rejected the ticket")
+          : describeTriage(triage);
   }
 
   if (awaiting && ["triaged", "needs_human", "blocked", "approved"].includes(described.status)) {

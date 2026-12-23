@@ -150,6 +150,10 @@ async function runLockedCycle({ context, cycles, workItems, emit }) {
     failure = error;
   }
 
+  // Whatever stopped a ticket in this cycle, also before the work began: a kill, or an earlier run.
+  const changed = (await workItems.list()).filter((item) => item.updatedAt >= context.startedAt);
+  await services?.stopNotices.report(changed, { post: !abortSignal?.aborted });
+
   const ledger = services?.agentRuntime.usageLedger;
   const usage = ledger?.summary();
 

@@ -167,7 +167,7 @@ cron has a short `PATH`: `claude`, `git` and `npm` must be on it.
 | Which questions are open? | `node src/cli.js questions --config ./config/local/harness.local.json` |
 | What happened lately? | `node src/cli.js monitor --config ./config/local/harness.local.json --limit 20`, with file logging on |
 | What did it cost? | the panel, `/admin/status`, or the final report of a run |
-| Why did a ticket stop? | the `reason` of the ticket in the panel or in `/admin/items` |
+| Why did a ticket stop? | the comment on the ticket; also the `reason` of the ticket in the panel or in `/admin/items` |
 
 ## Problems
 
@@ -187,6 +187,9 @@ cron has a short `PATH`: `claude`, `git` and `npm` must be on it.
 | `needs_human`, `PUSHED_DURING_WORK` | the agent or a check pushed the branch or tag that the reason names, past Exodia. Look at it on the server and undo it there. Then make sure that the base branch is protected |
 | `needs_human`, `GIT_SETTINGS_CHANGED` | the agent or a check changed the git settings of the worktree that the reason names, or you did while Exodia worked. They are back as they were. What was there is kept next to the file, with the ending `.exodia-replaced` |
 | `blocked`, changed paths outside allowlist | the change needs a folder that `allowedPathPrefixesByRepo` does not contain |
+| `blocked`, symbolic links and submodules are never published | the change adds or alters one. Make that change yourself |
+| `needs_human`, the change deletes tests | decide whether the tests may go. Delete them yourself, or set `verification.allowDeletedTestFiles` |
+| A ticket stopped and has no comment that says why | `workflow.commentOnStop` is off, the run was a dry run, or Jira refused the comment: the log says so. A refused comment is tried again by the next cycles |
 | Tests pass by hand but fail in Exodia | they need a variable that is not passed on: `verification.envPassthrough` |
 | The worktree is not clean | somebody worked in it. Commit or stash; Exodia does not touch changes that are not its own |
 | `memory.degraded` | llm-memory was unreachable; the run went on without it |

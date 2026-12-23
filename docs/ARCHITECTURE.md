@@ -89,6 +89,7 @@ A cycle that is killed during paid work costs its ticket an attempt too, because
 8. **Gates.** No model takes part:
    - the branch still starts from the commit Exodia prepared
    - every changed path is in the allowlist of the repository
+   - the change adds or alters no symbolic link and no submodule, and deletes no test file
    - the diff is within the file and line limits
    - the configured commands, normally the tests, pass
    - the paths and the diff are checked again after the commands ran
@@ -96,6 +97,8 @@ A cycle that is killed during paid work costs its ticket an attempt too, because
 10. **Tidy up.** Reset the worktree and release the claim.
 
 A follow-up round goes through steps 7 to 9 on the existing branch. After `followUp.maxRoundsPerPullRequest` rounds, or when a round changes nothing, the pull request is marked `needs_human`.
+
+When a ticket stops, its state, the log and one short comment on the ticket give the reason in the words of the agent or of the gate that stopped it (`src/orchestration/stop-notices.js`). An analysis that says "blocked" ends the work there: neither the audit nor the implementation is paid for.
 
 In dry-run a cycle stops after the audit: it writes no code, no notes and no comments. The model calls of the analysis and the audit are real.
 
@@ -154,6 +157,7 @@ All paths can be configured. The defaults are relative to the configuration file
 | `data/unattended/work-items.json` | one row per ticket: state, attempts, cost, pull request, follow-up |
 | `data/unattended/cycles.json` | finished cycles and totals |
 | `data/unattended/publications.json` | commits made but not yet published |
+| `data/unattended/stop-notices.json` | which reasons were written on which ticket, and comments still to be written |
 | `data/unattended/active-work.json` | what the current run holds; present only while it works |
 | `data/unattended/active-processes.json` | agent processes to end after a crash |
 | `data/unattended/paused` | present while Exodia is paused |

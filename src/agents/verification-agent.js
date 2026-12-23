@@ -1,9 +1,14 @@
 import { loadPrompt } from "../prompts/load-prompt.js";
+import { isWorkIncident } from "../process/work-incident.js";
 import { VerificationService } from "../verification/verification-service.js";
+import { describeAgentReason } from "./agent-reason.js";
 import { AgentPromptContextBuilder } from "../agent-runtime/agent-prompt-context.js";
 import { deferredStatusOf, isRunStoppedError } from "../agent-runtime/runtime-usage-ledger.js";
 import { buildChangeNames, toPublishableTicket } from "../execution/change-names.js";
 import { buildTargetPolicy, capAgentConfidence, collectTargetViolations } from "../targeting/target-policy.js";
+
+// Nothing is left to audit: the analysis itself says that the ticket must not be worked on.
+const closedDecisions = new Set(["blocked", "not_feasible"]);
 
 function unique(values) {
   return [...new Set((values ?? []).filter(Boolean))];
@@ -143,7 +148,7 @@ export class VerificationAgent {
       repo_target: analysis.repoTarget || decision.repo_target,
       confidence: capAgentConfidence(analysis.confidence, decision.confidence),
       status_decision: nextStatus,
-      short_reason: analysis.summary || decision.short_reason,
+      short_reason: describeAgentReason(analysis) || analysis.summary || decision.short_reason,
       implementation_hint: [
         analysis.proposedFix?.summary,
         ...(analysis.proposedFix?.steps ?? []),
@@ -239,8 +244,8 @@ export class VerificationAgent {
 
       return analysis;
     } catch (error) {
-      if (isRunStoppedError(error)) {
-        return { deferredBy: error };
+      if (isRunStoppedError(error) || isWorkIncident(error)) {
+        return { stoppedBy: error };
       }
 
       this.logger?.warn("Code analysis failed; using candidate analysis", {
@@ -269,11 +274,11 @@ export class VerificationAgent {
 
     let currentAnalysis = analysis;
     let currentDecision = item.decision;
-    let currentAudit;
+    let currentAudit = null;
     let refinementIterations = 0;
     const maxIterations = this.agentRuntime.config.audit.maxRefinementIterations;
 
-    while (true) {
+    while (!closedDecisions.has(currentDecision.status_decision)) {
       try {
         currentAudit = await this.agentRuntime.auditProposal({
           prompt: prompts.audit,
@@ -285,8 +290,8 @@ export class VerificationAgent {
           refinementIteration: refinementIterations
         });
       } catch (error) {
-        if (isRunStoppedError(error)) {
-          return { deferredBy: error };
+        if (isRunStoppedError(error) || isWorkIncident(error)) {
+          return { stoppedBy: error };
         }
 
         this.logger?.warn("Audit runtime failed; ticket requires review", {
@@ -321,8 +326,8 @@ export class VerificationAgent {
       try {
         refinedAnalysis = await this.refineAnalysis(item, currentAnalysis, currentAudit, prompts.analysis);
       } catch (error) {
-        if (isRunStoppedError(error)) {
-          return { deferredBy: error };
+        if (isRunStoppedError(error) || isWorkIncident(error)) {
+          return { stoppedBy: error };
         }
 
         this.logger?.warn("Analysis refinement failed; ticket requires review", {
@@ -350,7 +355,10 @@ export class VerificationAgent {
     };
   }
 
-  buildDeferredResult(item, error) {
+  buildStoppedResult(item, error) {
+    if (isWorkIncident(error)) {
+      return { ...this.service.buildResult(item, "blocked", error.message), needsHuman: true, reasonCode: error.code };
+    }
     return this.service.buildResult(item, deferredStatusOf(error), `deferred to the next run: ${error.message}`);
   }
 
@@ -377,8 +385,8 @@ export class VerificationAgent {
     for (const item of items) {
       const baseAnalysis = analysisByTicket.get(item.ticket.key) ?? this.buildFallbackAnalysis(item);
       const codeAnalysis = await this.runCodeAnalysis(item, baseAnalysis, prompts.analysis);
-      if (codeAnalysis.deferredBy) {
-        results.push(this.buildDeferredResult(item, codeAnalysis.deferredBy));
+      if (codeAnalysis.stoppedBy) {
+        results.push(this.buildStoppedResult(item, codeAnalysis.stoppedBy));
         continue;
       }
 
@@ -399,8 +407,8 @@ export class VerificationAgent {
         payload,
         prompts
       );
-      if (auditLoop.deferredBy) {
-        results.push(this.buildDeferredResult(item, auditLoop.deferredBy));
+      if (auditLoop.stoppedBy) {
+        results.push(this.buildStoppedResult(item, auditLoop.stoppedBy));
         continue;
       }
 

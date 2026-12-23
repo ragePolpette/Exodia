@@ -6,6 +6,7 @@ import { trackPullRequests } from "../followup/follow-up-service.js";
 import { describeTicketResult } from "./describe-ticket-result.js";
 import { runHarness } from "./run-harness.js";
 import { hasUnseenConditions, listConditions, selectIntakeTickets } from "./select-intake.js";
+import { isStopped } from "./stop-notices.js";
 import { toPublicUrl } from "./work-item-store.js";
 
 const firstRetryMinutes = 30;
@@ -259,6 +260,9 @@ export class TicketIntake {
       ...(repoTarget ? { repoTarget } : {})
     });
 
+    if (isStopped({ ...item, ...settled }, this.context.config.unattended)) {
+      this.context.logger.warn("Ticket stopped", { ticketKey, status, reasonCode, reason: settled.reason });
+    }
     const event = { ticketKey, status, reasonCode };
     if (!isDeferredStatus(status)) {
       this.emit("ticket.triaged", { ticketKey, status });

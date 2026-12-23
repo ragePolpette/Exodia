@@ -37,7 +37,7 @@ Exodia has no server of its own and sends no usage data to its authors.
 | **Error reports of the CLI**, on for sign-ins with Pro, Max or Ultra [C1] | Anthropic | not stated on the page | the same with `DISABLE_ERROR_REPORTING=1`. `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` covers both | the same file |
 | **Commits**: the changed files | Bitbucket | until you delete the branch or the repository | `verification.allowedPathPrefixesByRepo`; the optional `verification.sensitiveScan` | [`verification-service.js`](../src/verification/verification-service.js) |
 | **Pull request**: the ticket's description, analysis, plan, memories used, changed files, results. Redacted | Bitbucket. In a public repository everybody can read it | until you delete it | `security.redaction` | [`execution-agent.js`](../src/agents/execution-agent.js) |
-| **Comments**: link to the pull request, questions, answers to reviewers. Redacted | Jira and Bitbucket | until you delete them | `interaction.enabled`, `followUp.enabled` | [`interaction-service.js`](../src/interaction/interaction-service.js), [`pull-request-comment.js`](../src/tickets/pull-request-comment.js) |
+| **Comments**: link to the pull request, the reason why a ticket stopped, questions, answers to reviewers. Redacted | Jira and Bitbucket | until you delete them | `interaction.enabled`, `workflow.commentOnStop`, `followUp.enabled` | [`interaction-service.js`](../src/interaction/interaction-service.js), [`pull-request-comment.js`](../src/tickets/pull-request-comment.js) |
 | **Requests to Atlassian**: JQL, keys of tickets, the sign-in | Atlassian's MCP server, `mcp.atlassian.com` | not verified | the rights of the account you give to Exodia | [`codex.mcp.reference.toml`](../config/codex.mcp.reference.toml) |
 | **Questions in Slack** | Slack | according to your workspace | off unless `interaction.transports.slack.enabled` | [`interaction-service.js`](../src/interaction/interaction-service.js) |
 | **Diagnostic queries**, only with `adapters.llmSqlDb` | your database server. The result can enter the prompt | according to your database | off by default | [Configuration](CONFIGURATION.md#services) |
@@ -97,6 +97,7 @@ All files are plain text. They get the default permissions of your system, so on
 | `data/unattended/work-items.json` | per ticket: summary, state, cost, pull request | until you delete it |
 | `data/unattended/cycles.json` | the runs with their cost, without text of tickets | the last 100 runs |
 | `data/unattended/publications.json` | per ticket: branch and commit | until you delete it |
+| `data/unattended/stop-notices.json` | per ticket: the reasons written on it | until you delete it |
 | `data/logs/`, only with `logging.file.enabled` | one folder per day: steps, tokens, cost, errors. Redacted. When a call of the CLI fails, the end of its output, up to 4,000 characters | **nothing deletes them** |
 | the worktree | your code, branches of Exodia | until you delete it |
 | `~/.claude/` | sign-in and settings of the CLI | managed by the CLI |

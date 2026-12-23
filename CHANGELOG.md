@@ -8,6 +8,9 @@ All notable changes to this project are documented in this file.
 
 - The agent and the configured checks can no longer push: git has no push address, no credential helper, no SSH agent and no prompt in their environment. A test the agent had written could push to `main` before. Exodia also compares the refs of the remote before and after. Something pushed from the worktree all the same stops the ticket (`needs_human`, reason code `PUSHED_DURING_WORK`) and the reason names the ref. A push of a colleague does not.
 - The git settings of the worktree (`.git/config`, `config.worktree`, `info/attributes`, and the hooks if they are switched on) are put back after every call of the agent and every check, before Exodia's own git reads them, also after a kill. If they were changed, the ticket goes to a person (`GIT_SETTINGS_CHANGED`). Harmless settings that tools write, such as `core.hooksPath`, do not count.
+- Symbolic links and submodules that a change adds or alters are never published. This is checked before and after the configured checks, in the commit, and before the push. Uncommitted files *inside* a submodule no longer make the worktree count as changed: Exodia never touches them.
+- A change that deletes a test file goes to a person; `verification.allowDeletedTestFiles` lets it pass. Test cases that are removed, renamed, or skipped do not stop the work: they are named at the top of the pull request, and in the answer to a review.
+- One short comment on the ticket says why it stopped, once for each reason, in real execution only. `workflow.commentOnStop: false` turns it off. State file: `data/unattended/stop-notices.json`.
 - New action of the bridge, `listRemoteRefs`. **If you limit the actions with `mcpBridge.allowedActionsByServer`, add it**; `doctor` and every run say so.
 - Documentation in `docs/`: architecture, threat model with the test behind each control, configuration, operations, and a case study with the measured live runs. The README is shorter and points there. The hygiene scan covers `docs/` and `SECURITY.md`.
 - `npm run demo`: the whole unattended loop in a throwaway repository, without credentials: ticket, pull request, review round, two attempts to take over the agent, merge, lesson, and a second ticket that uses it. The agent is scripted; `npm run demo -- --live` uses `claude -p`, and `--memory <url>` a running `llm-memory`. See `demo/README.md`.
@@ -46,6 +49,8 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- An analysis with the status "blocked" that also called the ticket feasible was taken for a finished plan, and the work went on. It stays blocked now, and nothing more is paid for that ticket.
+- A stopped ticket shows the reason the agent or the gate gave, instead of general texts such as "requirements do not look safely automatable". A failed check is quoted with the end of its output, where the reason is; it used to be the beginning.
 - Tickets read from Jira were given the repository `UNKNOWN` even when a targeting rule named one. The worktree was therefore neither claimed nor brought to the current base branch before the analysis, and the agent had to guess the name of the repository: a wrong guess blocked the ticket.
 - The agent writes in the language of the ticket also when Exodia's own instructions are in another one, and is asked for a short title.
 - Lessons name the repository and the product separately. An agent had read "fixed in product/repository" as the name of the repository.

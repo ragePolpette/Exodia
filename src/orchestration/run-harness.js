@@ -17,6 +17,7 @@ import {
   recoverInterruptedRun,
   resolveExecutionTrustLevel
 } from "./run-context.js";
+import { describeTicketResult } from "./describe-ticket-result.js";
 import { PublicationResumer } from "./resume-publications.js";
 import { WorkItemStore } from "./work-item-store.js";
 
@@ -616,6 +617,17 @@ export async function runHarness({
         redaction: config.security?.redaction
       })
     };
+
+    if (executes && !givenServices) {
+      const waiting = (await interactionService?.listPendingInteractions()) ?? [];
+      const ticketKeys = new Set([...tickets.map(({ key }) => key), ...execution.map(({ ticketKey }) => ticketKey)]);
+      await services.stopNotices.report(
+        [...ticketKeys].map((ticketKey) => ({
+          ticketKey,
+          ...describeTicketResult({ summary, ticketKey, awaiting: waiting.some((record) => record.ticketKey === ticketKey) })
+        }))
+      );
+    }
 
     const finalReport = renderFinalReport(summary);
     runLogStore.writeSummary({

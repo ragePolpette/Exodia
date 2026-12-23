@@ -283,6 +283,7 @@ Under `agentRuntime.providers["claude-code"]`:
 | `verification.envPassthrough` | `[]` | additional variables for these commands |
 | `verification.diffGate.maxFiles` | `25` | largest number of changed files |
 | `verification.diffGate.maxChangedLines` | `1000` | largest number of changed lines |
+| `verification.allowDeletedTestFiles` | `false` | `true` publishes a change that deletes a test file; the pull request then says so first. Otherwise the ticket goes to a person |
 | `verification.minConfidence` | `0.75` | below this, a ticket does not go on by itself |
 | `verification.maxCommitMessageLength`, `verification.maxPullRequestTitleLength` | `120` | longer names are refused |
 | `verification.sensitiveScan.enabled` | `false` | scan the target for secrets and forbidden text before the commit |
@@ -295,6 +296,7 @@ The scan was written for this repository, so its defaults expect Exodia's own ex
 | --- | --- | --- |
 | `targeting.rules` | placeholders | which project keys and words belong to which repository |
 | `workflow.humanApprovalPolicy` | `skip` | `always`, or `on_low_confidence`, asks a person before any code is written |
+| `workflow.commentOnStop` | `true` | when a ticket stops for good, write the reason on it, once for each reason; only in real execution. Tickets that are out of scope get no comment |
 | `interaction.enabled` | `false` | ask questions in the ticket or in Slack |
 | `interaction.allowedResponders` | `[]` | who may answer and approve: account ids or email addresses, in Slack user ids; empty means nobody |
 | `interaction.destinations` | `["ticket"]` | `ticket`, `slack` or both |

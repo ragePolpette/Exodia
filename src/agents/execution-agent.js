@@ -881,7 +881,7 @@ export class ExecutionAgent {
       return this.service.buildPlannedResult(
         scopedTicket,
         "skipped_low_confidence",
-        "execution skipped because triage confidence is too low"
+        decision.short_reason || "execution skipped because triage confidence is too low"
       );
     }
 
@@ -889,7 +889,7 @@ export class ExecutionAgent {
       return this.service.buildPlannedResult(
         scopedTicket,
         "blocked",
-        "execution stopped because the ticket is blocked"
+        decision.short_reason || "execution stopped because the ticket is blocked"
       );
     }
 
@@ -897,7 +897,7 @@ export class ExecutionAgent {
       return this.service.buildPlannedResult(
         scopedTicket,
         "not_feasible",
-        "execution stopped because the ticket is not feasible"
+        decision.short_reason || "execution stopped because the ticket is not feasible"
       );
     }
 

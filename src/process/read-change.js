@@ -63,7 +63,15 @@ async function withNewFiles(cwd, prefixes, read) {
   try {
     const env = { ...buildGitEnv(), GIT_INDEX_FILE: path.join(directory, "index") };
     const index = await runGit(cwd, ["rev-parse", "--git-path", "index"]);
-    await copyFile(path.resolve(cwd, index), env.GIT_INDEX_FILE);
+    await copyFile(path.resolve(cwd, index), env.GIT_INDEX_FILE).catch((error) => {
+      if (error.code !== "ENOENT") {
+        throw error;
+      }
+    });
+    // Without a commit everything is new: compared with nothing.
+    const base = await runGit(cwd, ["rev-parse", "--verify", "--quiet", "HEAD"]).catch(() =>
+      runGit(cwd, ["hash-object", "-t", "tree", "--stdin"])
+    );
     const git = (args, options = {}) => runGit(cwd, ["--literal-pathspecs", ...args], { env, raw: true, ...options });
 
     const untracked = (await git(["ls-files", "--others", "--exclude-standard", "-z", "--", ...prefixes])).split("\0").filter(Boolean);
@@ -74,7 +82,7 @@ async function withNewFiles(cwd, prefixes, read) {
     const diff = (args) =>
       git([
         "diff", "--find-renames", "--no-color", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty", "--submodule=short",
-        ...args, "HEAD", "--", ...prefixes
+        ...args, base, "--", ...prefixes
       ]);
     return await read(diff, untracked.filter((entry) => entry.endsWith("/")).map((entry) => entry.slice(0, -1)));
   } finally {

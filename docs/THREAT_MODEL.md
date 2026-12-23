@@ -75,6 +75,10 @@ A model can be wrong, over-eager, or steered by what it reads. Exodia does not r
 | Exodia runs the configured checks itself, on the files as they will be committed | [`git-guards`](../tests/git-guards.test.js): "the checks see the files as the tests left them" |
 | It cannot merge, approve, decline or delete anything in Bitbucket, whatever the server offers | [`atlassian-bridge`](../tests/atlassian-bridge.test.js): "tools that merge, approve, decline, commit, delete or start pipelines cannot be called" |
 | It cannot grant itself more paid rounds | [`git-guards`](../tests/git-guards.test.js): "the model cannot raise the number of paid rounds" |
+| Symbolic links and submodules that a change adds or alters are never published | [`change-review`](../tests/change-review.test.js): "a symbolic link that the agent adds is not published", "the commit and the push refuse links and submodules too" |
+| A change that deletes a test file stops and goes to a person | [`test-cases`](../tests/test-cases.test.js): "a test file that the agent deletes stops the ticket for a person" |
+| Test cases that are removed, renamed or skipped are named at the top of the pull request | [`test-cases`](../tests/test-cases.test.js): "a skipped test case does not stop the ticket, but stands at the top of the pull request" |
+| An analysis that says "blocked" ends the work, whatever else it says | [`stop-reasons`](../tests/stop-reasons.test.js): "an analysis that says blocked ends the work before anything is planned or written" |
 | The size of a change is limited | [`execution-lifecycle`](../tests/execution-lifecycle.test.js): "the diff gate blocks oversized changes and reports the diff stat" |
 
 **What is left**
@@ -82,7 +86,8 @@ A model can be wrong, over-eager, or steered by what it reads. Exodia does not r
 - The rules about unreadable files bind the agent's own tools, not the programs it starts. See section 5.
 - The restrictions are enforced by the Claude Code CLI. Exodia checks that the flags exist, not that the CLI keeps its word.
 - Exodia runs tests of its own only if you configure `verification.preflightCommands`. The list is empty by default.
-- The agent can weaken a test inside an allowed path so that it passes. Look at test changes when you review.
+- The agent can weaken a test inside an allowed path so that it passes, for example with a weaker assertion. Exodia names removed and skipped cases, as far as it recognizes them in the common languages; it does not judge what a test checks. Look at test changes when you review.
+- Test files are recognized by their name and folder. A test in an unusual place can be deleted unnoticed.
 - These restrictions are for the `claude-code` provider. The others have different ones or none; see [CONFIGURATION.md](CONFIGURATION.md#other-providers).
 
 ### Memory

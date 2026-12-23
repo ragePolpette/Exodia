@@ -1,10 +1,12 @@
 import { loadPrompt } from "../prompts/load-prompt.js";
 import { appendEpisode, createMemoryRecord } from "../contracts/memory-record.js";
+import { isWorkIncident } from "../process/work-incident.js";
 import { emptyRecall, summarizeRecall } from "../memory/memory-recall.js";
 import { buildTriageInsight } from "../memory/semantic-insights.js";
 import { extractPathHints } from "../targeting/path-hints.js";
 import { TriageService } from "../triage/triage-service.js";
 import { buildInteractionMarkers } from "../interaction/interaction-contracts.js";
+import { describeAgentReason } from "./agent-reason.js";
 import { AgentPromptContextBuilder } from "../agent-runtime/agent-prompt-context.js";
 import { isDeferredStatus } from "../contracts/harness-contracts.js";
 import { isRuntimeUnavailableCode } from "../agent-runtime/runtime-diagnostics.js";
@@ -233,8 +235,8 @@ export class TriageAgent {
 
       return analysis;
     } catch (error) {
-      if (isRunStoppedError(error)) {
-        return { deferredBy: error };
+      if (isRunStoppedError(error) || isWorkIncident(error)) {
+        return { stoppedBy: error };
       }
 
       this.logger?.warn("Agent runtime analysis failed", {
@@ -244,26 +246,28 @@ export class TriageAgent {
       });
 
       if (this.agentRuntime.config.fallbackToHeuristics !== false) {
-        return isRuntimeUnavailableCode(error.code) ? { unavailable: error.code } : null;
+        return isRuntimeUnavailableCode(error.code) ? { unavailable: error.code, message: error.message } : null;
       }
 
       throw error;
     }
   }
 
-  buildDeferredDecision(ticket, mapping, error) {
+  /** The run ended, or the agent did something that only a person can judge. */
+  buildStoppedDecision(ticket, mapping, error) {
+    const ending = isWorkIncident(error)
+      ? { status_decision: "blocked", short_reason: error.message, last_outcome: "blocked", needs_human: error.code }
+      : { status_decision: deferredStatusOf(error), short_reason: `deferred to the next run: ${error.message}`, last_outcome: "" };
     return {
       ticket_key: ticket.key,
       project_key: ticket.projectKey,
       product_target: mapping.productTarget ?? "unknown",
       repo_target: mapping.repoTarget ?? "UNKNOWN",
-      status_decision: deferredStatusOf(error),
+      ...ending,
       confidence: mapping.confidence ?? 0,
-      short_reason: `deferred to the next run: ${error.message}`,
       implementation_hint: "",
       branch_name: "",
       pr_url: "",
-      last_outcome: "",
       recheck_conditions: ticket.recheckConditions ?? [],
       execution_eligible: false
     };
@@ -314,6 +318,7 @@ export class TriageAgent {
       feasibility,
       confidence: capAgentConfidence(analysis.confidence, mapping.confidence),
       agentConfidence: analysis.confidence,
+      agentReason: describeAgentReason(analysis),
       implementationHint: [
         analysis.proposedFix?.summary,
         analysis.proposedFix?.steps?.[0],
@@ -412,7 +417,8 @@ export class TriageAgent {
         const decision = {
           ...existingRecord,
           status_decision: "skipped_already_needs_review",
-          short_reason: "ticket already skipped for low confidence or review and no new recheck conditions found",
+          short_reason:
+            existingRecord.short_reason || "ticket already skipped for low confidence or review and no new recheck conditions found",
           last_outcome: existingRecord.last_outcome || "needs_review",
           execution_eligible: false
         };
@@ -436,8 +442,8 @@ export class TriageAgent {
         memoryByTicket.get(ticket.key),
         prompt
       );
-      if (analysis?.deferredBy) {
-        decisions.push(this.buildDeferredDecision(ticket, baselineMapping, analysis.deferredBy));
+      if (analysis?.stoppedBy) {
+        decisions.push(this.buildStoppedDecision(ticket, baselineMapping, analysis.stoppedBy));
         continue;
       }
 
@@ -489,6 +495,7 @@ export class TriageAgent {
         decision = {
           ...decision,
           runtime_failure: unavailable,
+          runtime_failure_message: analysis.message,
           ...(decision.last_outcome === "triaged" ? { last_outcome: "runtime_error" } : {})
         };
       }

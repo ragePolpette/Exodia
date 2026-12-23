@@ -11,6 +11,7 @@ import { reviewTests } from "./test-cases.js";
 import { resolveNodeToolCommand } from "./resolve-node-tool.js";
 
 const branchNamePattern = /^[A-Za-z0-9]+(?:[/-][A-Za-z0-9]+)*$/;
+const maxQuotedOutput = 240;
 const defaultPreflightTimeoutMs = 300000;
 const defaultPreflightMaxBufferBytes = 10 * 1024 * 1024;
 // What build and test tools commonly need and what holds no secret. The rest has to be named in the config.
@@ -188,11 +189,11 @@ export class VerificationService {
     const pullRequestTitle = payload.pullRequestTitle ?? "";
 
     if (decision.status_decision === "blocked" || decision.status_decision === "not_feasible") {
-      return this.buildResult(item, "blocked", `triage marked the ticket as ${decision.status_decision}`, payload);
+      return this.buildResult(item, "blocked", decision.short_reason || `the analysis marks the ticket as ${decision.status_decision}`, payload);
     }
 
     if (decision.status_decision === "feasible_low_confidence") {
-      return this.buildResult(item, "needs_review", "triage confidence is too low for execution", payload);
+      return this.buildResult(item, "needs_review", decision.short_reason || "the analysis is not sure enough to go on", payload);
     }
 
     if (!decision.product_target || decision.product_target === "unknown") {
@@ -228,7 +229,7 @@ export class VerificationService {
       return this.buildResult(
         item,
         "needs_review",
-        `verification requires confidence >= ${this.config.minConfidence}`,
+        `the plan has a confidence of ${decision.confidence ?? 0}, verification requires confidence >= ${this.config.minConfidence}`,
         payload
       );
     }
@@ -552,7 +553,8 @@ export class VerificationService {
           .filter(Boolean)
           .join(" ")
           .trim()
-          .slice(0, 240);
+          // Test runners say at the end what failed.
+          .slice(-maxQuotedOutput);
 
         return {
           ...this.buildResult(

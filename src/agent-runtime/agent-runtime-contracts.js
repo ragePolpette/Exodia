@@ -119,14 +119,7 @@ export function resolveVerificationLoops(planned, configured) {
 function normalizeAnalysisStatus(result = {}, questions = []) {
   const rawStatus = `${result.status ?? ""}`.trim();
   const status = analysisStatuses.includes(rawStatus) ? rawStatus : "blocked";
-  const feasibility = `${result.feasibility ?? ""}`.trim();
-  const hasBlockingQuestion = questions.some((question) => question.blocking !== false);
-
-  if (status === "blocked" && feasibility === "feasible" && !hasBlockingQuestion) {
-    return "proposal_ready";
-  }
-
-  if (status === "proposal_ready" && hasBlockingQuestion) {
+  if (status === "proposal_ready" && questions.some((question) => question.blocking !== false)) {
     return "needs_human";
   }
 

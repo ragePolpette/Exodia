@@ -1,5 +1,6 @@
 import { normalizeInteractionResponse } from "../interaction/interaction-contracts.js";
 import { normalizeSupportTicket } from "../tickets/normalize-support-ticket.js";
+import { buildStopComment } from "../tickets/stop-comment.js";
 import { buildPullRequestTicketComment } from "../tickets/pull-request-comment.js";
 
 export class JiraAdapter {
@@ -49,6 +50,10 @@ export class JiraAdapter {
           "ticket"
         )
       );
+  }
+
+  async postStopComment(ticket, stop) {
+    return { commentId: `mock-stop-comment-${ticket.key}`, body: buildStopComment(stop), ticketKey: ticket.key };
   }
 
   async postPullRequestComment(ticket, pullRequest, context = {}) {

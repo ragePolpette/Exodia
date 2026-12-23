@@ -83,7 +83,7 @@ One cycle runs in this order:
 2. **Follow up** on open pull requests: new comments of authorized reviewers and failed builds.
 3. **Take a new ticket**, only if no review work is left and few enough pull requests are open.
 
-When something is unclear, the ticket stops. If the human-in-the-loop channel is enabled, Exodia asks one question in a ticket comment or in Slack, and a later run can resume from the answer of an authorized person.
+When something is unclear, the ticket stops, and a short comment on it says why. If the human-in-the-loop channel is enabled, Exodia asks one question in a ticket comment or in Slack, and a later run can resume from the answer of an authorized person.
 
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) describes the stages, the state files and the reasons behind the design.
 

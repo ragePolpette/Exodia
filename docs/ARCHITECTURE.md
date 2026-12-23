@@ -121,6 +121,7 @@ Consequences:
 
 - The bridge receives only the environment variables you list, so the agent runtime and the bridge hold different credentials. The Atlassian credentials are taken out of Exodia's own environment at the start, and git does not get them from the bridge.
 - For Atlassian the bridge knows eleven tools and calls no other. `src/mcp/servers/atlassian-contract.js` lists them with their arguments and says where each name comes from: Atlassian's documentation, the reports of others, or an assumption.
+- The agent and the checks run without a push address and without a sign-in for git (`src/process/run-untrusted.js`). The refs of the remote and the git settings of the worktree are compared before and after (`src/execution/remote-watch.js`, `src/process/git-settings.js`).
 - Before a push the bridge compares the address of `origin` with the configured workspace and repository.
 - Read-only actions can be retried. Writes are never retried automatically, because a timeout does not say whether the write happened.
 

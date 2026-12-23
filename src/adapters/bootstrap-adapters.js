@@ -40,6 +40,7 @@ export function buildAdapters({ config, logger, runId = "", abortSignal = null, 
   const agentRuntime = buildAgentRuntime(config.agentRuntime, logger, {
     allowedCommandPrefixes: config.verification?.allowedCommandPrefixes,
     fallbackWorkspaceRoot: config.execution?.workspaceRoot,
+    runGitHooks: config.adapters.bitbucket.mcp?.runGitHooks === true,
     abortSignal,
     childRegistry
   });

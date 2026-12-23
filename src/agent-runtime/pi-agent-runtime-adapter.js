@@ -313,19 +313,21 @@ export class PiAgentRuntimeAdapter extends AgentRuntimeAdapter {
       payload: input
     });
 
-    return runPiRpcCommand({
+    const childEnv = buildRuntimeProcessEnv({
+      providerConfig,
+      injectedEnv: {
+        EXODIA_AGENT_RUNTIME_PROVIDER: this.provider,
+        EXODIA_AGENT_RUNTIME_PHASE: phase,
+        EXODIA_AGENT_RUNTIME_MODEL: this.model ?? "",
+        EXODIA_AGENT_RUNTIME_WORKSPACE_ROOT: this.config.workspaceRoot || process.cwd()
+      }
+    });
+
+    return this.runGuarded(cwd, childEnv, (env) => runPiRpcCommand({
       command: providerConfig.command,
       args: buildPiRpcArgs(providerConfig),
       cwd,
-      env: buildRuntimeProcessEnv({
-        providerConfig,
-        injectedEnv: {
-          EXODIA_AGENT_RUNTIME_PROVIDER: this.provider,
-          EXODIA_AGENT_RUNTIME_PHASE: phase,
-          EXODIA_AGENT_RUNTIME_MODEL: this.model ?? "",
-          EXODIA_AGENT_RUNTIME_WORKSPACE_ROOT: this.config.workspaceRoot || process.cwd()
-        }
-      }),
+      env,
       prompt,
       timeoutMs: providerConfig.timeoutMs ?? 300000,
       signal: this.abortSignal,
@@ -333,6 +335,6 @@ export class PiAgentRuntimeAdapter extends AgentRuntimeAdapter {
       provider: this.provider,
       phase,
       model: this.model
-    });
+    }));
   }
 }

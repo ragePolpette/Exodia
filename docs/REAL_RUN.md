@@ -62,7 +62,7 @@ The tools Exodia calls are not among those that use Rovo credits, according to t
    ```
 
    Set `user.name` and `user.email` in this folder first, to values that may be public.
-3. In the settings of the repository, under *Workflow* and *Branch restrictions*, add a restriction for `main`: only you have write access, only you may merge ([documentation](https://support.atlassian.com/bitbucket-cloud/docs/use-branch-permissions/)). Exodia has no function to merge or to push to `main`. The restriction makes sure of it from the other side.
+3. In the settings of the repository, under *Workflow* and *Branch restrictions*, add a restriction for `main`: only you have write access, only you may merge ([documentation](https://support.atlassian.com/bitbucket-cloud/docs/use-branch-permissions/)). Exodia has no function to merge or to push to `main`, and the agent and its tests get no push address. A program with the rights of your user can get around that. Only this restriction cannot be got around from your machine.
 4. **Test the restriction.** With the sign-in of Exodia's account, push an empty commit to `main`. It must be refused.
 5. Switch on Pipelines for the repository. The file `bitbucket-pipelines.yml` runs `dotnet test`. Wait for a green build of `main`.
 

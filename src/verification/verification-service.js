@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { buildRuntimeProcessEnv } from "../agent-runtime/runtime-process-policy.js";
 import { isInsidePaths, listChangedPaths, normalizeGitPath, runGit } from "../process/run-git.js";
-import { runProcess } from "../process/run-process.js";
+import { runUntrusted } from "../process/run-untrusted.js";
 import { scanWorkspace } from "../security/public-hygiene.js";
 import { createRunCancelledError } from "../agent-runtime/runtime-usage-ledger.js";
 import { resolveNodeToolCommand } from "./resolve-node-tool.js";
@@ -99,9 +99,10 @@ function decorateResult(base, extras = {}) {
 }
 
 export class VerificationService {
-  constructor(config = {}, { abortSignal = null, childRegistry = null } = {}) {
+  constructor(config = {}, { abortSignal = null, childRegistry = null, runGitHooks = false } = {}) {
     this.abortSignal = abortSignal;
     this.childRegistry = childRegistry;
+    this.runGitHooks = runGitHooks;
     this.config = {
       enabled: config.enabled ?? true,
       minConfidence: config.minConfidence ?? 0.75,
@@ -346,7 +347,7 @@ export class VerificationService {
   async collectDiffSummary(workspaceRoot, { paths = null } = {}) {
     const run = (args) => runGit(workspaceRoot, ["--literal-pathspecs", ...args], { raw: true });
     const scope = paths ? ["--", ...paths] : [];
-    const diff = ["diff", "--text", "--no-ext-diff", "--no-textconv", "--no-renames"];
+    const diff = ["diff", "--text", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=dirty"];
     const hasHead = await run(["rev-parse", "--verify", "HEAD"]).then(() => true, () => false);
     const tracked = hasHead ? parseNumstatZ(await run([...diff, "--numstat", "-z", "HEAD", ...scope])) : [];
     // The worktree can declare any file binary, and --numstat believes it: those are counted by hand.
@@ -482,7 +483,8 @@ export class VerificationService {
       if (!executable.command) {
         return this.buildResult(item, "blocked", `preflight command was not found on PATH (${label})`, payload);
       }
-      const outcome = await runProcess({
+      const outcome = await runUntrusted({
+        hooks: this.runGitHooks,
         ...executable,
         cwd: resolvedCommandCwd,
         env: buildRuntimeProcessEnv({
@@ -493,6 +495,9 @@ export class VerificationService {
         signal: this.abortSignal,
         childRegistry: this.childRegistry
       });
+      if (outcome.incident) {
+        throw outcome.incident;
+      }
       if (this.abortSignal?.aborted) {
         throw createRunCancelledError({ phase: "preflight" });
       }

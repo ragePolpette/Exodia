@@ -118,6 +118,11 @@ export class McpBitbucketAdapter {
     return this.requestWorktree("inspectWorktree", {});
   }
 
+  /** The branches and tags of the remote: { "refs/heads/main": <object>, ... }. */
+  async listRemoteRefs() {
+    return (await this.requestWorktree("listRemoteRefs", {})).refs;
+  }
+
   /** Puts the worktree on the current state of the base branch, before anyone reads the code. */
   async prepareWorktree() {
     return this.requestWorktree("prepareWorktree", { ...this.describeRemote(), baseBranch: this.baseBranch });

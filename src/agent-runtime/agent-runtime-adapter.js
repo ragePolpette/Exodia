@@ -7,15 +7,18 @@ import {
   normalizeImplementationResult
 } from "./agent-runtime-contracts.js";
 import { waitForTerminations } from "../process/process-tree.js";
+import { guardWorktree } from "../process/run-untrusted.js";
+import { isWorkIncident } from "../process/work-incident.js";
 import { buildImplementationFailureFromError } from "./runtime-diagnostics.js";
 import { RuntimeUsageLedger, createRunCancelledError, isRunStoppedError } from "./runtime-usage-ledger.js";
 
 export class AgentRuntimeAdapter {
-  constructor(config = {}, { logger, usageLedger, abortSignal = null, childRegistry = null } = {}) {
+  constructor(config = {}, { logger, usageLedger, abortSignal = null, childRegistry = null, runGitHooks = false } = {}) {
     this.config = normalizeAgentRuntimeConfig(config);
     this.logger = logger;
     this.abortSignal = abortSignal;
     this.childRegistry = childRegistry;
+    this.runGitHooks = runGitHooks;
     this.usageLedger = usageLedger ?? new RuntimeUsageLedger(this.config.budget);
     this.kind = this.config.provider;
     this.provider = this.config.provider;
@@ -98,9 +101,9 @@ export class AgentRuntimeAdapter {
       if (this.abortSignal?.aborted) {
         // The caller resets the worktree next: nothing may still be writing to it.
         await waitForTerminations();
-        throw createRunCancelledError(this.getMetadata(phase));
+        throw isWorkIncident(error) ? error : createRunCancelledError(this.getMetadata(phase));
       }
-      if (isRunStoppedError(error)) {
+      if (isRunStoppedError(error) || isWorkIncident(error)) {
         throw error;
       }
 
@@ -119,6 +122,15 @@ export class AgentRuntimeAdapter {
       });
     }
     return normalizer(rawResult, this.getMetadata(phase), this.config);
+  }
+
+  /** Starts an agent that is one process with `start(env)`: nothing it does may publish, or change Exodia's own git. */
+  async runGuarded(cwd, env, start) {
+    const { result, incident } = await guardWorktree(cwd, env, start, { hooks: this.runGitHooks });
+    if (incident) {
+      throw incident;
+    }
+    return result;
   }
 
   async invoke(_phase, _input) {

@@ -1,6 +1,7 @@
 import { isRuntimeUnavailableCode } from "../agent-runtime/runtime-diagnostics.js";
 import { isDeferredError, isRunStoppedError, runCancelledCode } from "../agent-runtime/runtime-usage-ledger.js";
 import { buildWorktreeKey } from "../memory/worktree-claim.js";
+import { isWorkIncident } from "../process/work-incident.js";
 import { redactText } from "../security/redaction.js";
 import { buildReviewFeedback } from "./pull-request-feedback.js";
 
@@ -86,6 +87,10 @@ export class PullRequestRound {
       });
       return result.status === "deferred" ? { ...result, status: postponedStatus() } : result;
     } catch (error) {
+      if (isWorkIncident(error)) {
+        this.logger.error("Work stopped by an incident", { ticketKey: ticket.key, reasonCode: error.code, reason: error.message });
+        return outcome("needs_human", error.message, { reasonCode: error.code });
+      }
       if (isDeferredError(error)) {
         // Exodia being switched off is no fault of the round and cannot repeat itself on its own.
         const status = error.code === runCancelledCode ? "deferred" : postponedStatus();
@@ -126,7 +131,9 @@ export class PullRequestRound {
   }
 
   /** Publishes the commit of a round. With `resume` it may be on the remote already. */
-  async push({ ticket, branchName, commitSha, startSha }, { resume = false } = {}) {
+  async push(publication, { resume = false } = {}) {
+    const { ticket, branchName, commitSha, startSha } = publication;
+    await this.executionAgent.assertStillUntouched(publication);
     await this.bitbucketAdapter.pushBranch(ticket, branchName, {
       commitSha,
       startSha,
@@ -176,7 +183,8 @@ export class PullRequestRound {
       commitMessage: `fix(${ticket.key}): address review feedback (round ${round})`,
       pullRequestTitle: `[${ticket.key}] ${ticket.summary}`
     };
-    const loop = await agent.runImplementationLoop({
+    const remote = await agent.watchWorktree("real", { underReview: startSha });
+    const loop = await agent.whileWatching(remote, async () => agent.runImplementationLoop({
       item,
       scopedTicket: ticket,
       implementationPrompt,
@@ -186,7 +194,7 @@ export class PullRequestRound {
       analysisArtifact: (await agent.loadAnalysisArtifacts()).get(ticket.key) ?? agent.buildFallbackAnalysis(item),
       diagnostics: null,
       reviewFeedback
-    });
+    }));
     const { implementation } = loop;
     if (!implementation) {
       return outcome("needs_human", "the implementation phase is disabled");
@@ -195,7 +203,7 @@ export class PullRequestRound {
       return this.describeUnfinished(implementation);
     }
 
-    const preflight = await agent.runPreflightChecks(item, ticket, payload, "real");
+    const preflight = await agent.whileWatching(remote, () => agent.runPreflightChecks(item, ticket, payload, "real"));
     if (preflight.status !== "approved") {
       return outcome("needs_human", preflight.reason);
     }
@@ -221,6 +229,7 @@ export class PullRequestRound {
       branchName,
       startSha,
       commitSha: result.commitSha,
+      ...(remote?.unread ? { remote } : {}),
       feedback,
       result
     };

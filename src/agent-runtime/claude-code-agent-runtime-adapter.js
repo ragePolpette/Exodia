@@ -5,6 +5,7 @@ import { buildClaudeCodeArgs, resolveClaudeCodeToolPolicy } from "./claude-code-
 import { describeMissingFlags, probeClaudeCodeCapabilities } from "./claude-code-capabilities.js";
 import { resolveClaudeCodeLauncher } from "./claude-code-launcher.js";
 import { runProcess } from "../process/run-process.js";
+import { runUntrusted } from "../process/run-untrusted.js";
 import { buildClaudeCodePrompt } from "./claude-code-prompt.js";
 import { interpretClaudeCodeOutcome } from "./claude-code-result.js";
 import { buildClaudeCodeSchema } from "./claude-code-schema.js";
@@ -162,7 +163,8 @@ export class ClaudeCodeAgentRuntimeAdapter extends AgentRuntimeAdapter {
       maxBudgetUsd
     });
     const startedAt = new Date();
-    const outcome = await runProcess({
+    const outcome = await runUntrusted({
+      hooks: this.runGitHooks,
       command: launcher.command,
       args: [...launcher.prefixArgs, ...args],
       cwd,
@@ -191,6 +193,10 @@ export class ClaudeCodeAgentRuntimeAdapter extends AgentRuntimeAdapter {
         ticketKey: input?.ticket?.key ?? "",
         maxBudgetUsd
       });
+    }
+
+    if (outcome.incident) {
+      throw outcome.incident;
     }
 
     if (failure) {

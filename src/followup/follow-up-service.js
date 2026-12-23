@@ -3,6 +3,7 @@ import { assessFailure } from "../execution/publication-store.js";
 import { buildOutcomeInsight } from "../memory/semantic-insights.js";
 import { createFollowUpState } from "../orchestration/work-item-store.js";
 import { describeBridgeCode } from "../mcp/service-outage.js";
+import { isWorkIncident } from "../process/work-incident.js";
 import { redactText } from "../security/redaction.js";
 import { isAuthorizedReviewer, replyPrefix, selectFeedback } from "./pull-request-feedback.js";
 import { PullRequestRound } from "./pull-request-round.js";
@@ -231,7 +232,7 @@ export class PullRequestFollowUpService {
     this.logger.info("Pull request follow-up round ended", { ticketKey, round, status: result.status });
 
     if (result.status === "needs_human") {
-      return this.askForHelp({ item, feedback, reason: result.reason });
+      return this.askForHelp({ item, feedback, reason: result.reason, reasonCode: result.reasonCode });
     }
     if (result.status === "deferred" || result.status === "retry") {
       await this.updateFollowUp(
@@ -292,6 +293,10 @@ export class PullRequestFollowUpService {
     } catch (error) {
       if (isRunStoppedError(error)) {
         throw error;
+      }
+      if (isWorkIncident(error)) {
+        await publications.save({ ...unfinished, state: "published", commitSha: unfinished.startSha, remote: undefined });
+        return this.askForHelp({ item, feedback: unfinished.feedback, reason: error.message, reasonCode: error.code });
       }
       if (await this.recordUnpushed({ item, publication: unfinished, error })) {
         unpublished.push(error);
@@ -354,7 +359,7 @@ export class PullRequestFollowUpService {
     );
   }
 
-  async askForHelp({ item, feedback, reason }) {
+  async askForHelp({ item, feedback, reason, reasonCode = "" }) {
     const alreadyAsked = item.followUp.state === "needs_human";
     await this.settleFeedback(
       item.ticketKey,
@@ -367,6 +372,7 @@ export class PullRequestFollowUpService {
         level: "WARN",
         ticketKey: item.ticketKey,
         status: "needs_human",
+        ...(reasonCode ? { reasonCode } : {}),
         pullRequestUrl: item.pullRequestUrl
       });
     }

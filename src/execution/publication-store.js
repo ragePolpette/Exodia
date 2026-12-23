@@ -1,6 +1,7 @@
 import { isDefinitiveGitRefusal, isPushDeclined } from "../mcp/service-outage.js";
 import { FileMemoryStore } from "../memory/file-memory-store.js";
 import { isSameCommit } from "../process/run-git.js";
+import { isWorkIncident } from "../process/work-incident.js";
 
 /** Where finished work is while it is not public. `problem` is why. */
 function describeUnpublished({ kind, branchName, commitSha, pushed }, problem) {
@@ -17,7 +18,7 @@ function describeUnpublished({ kind, branchName, commitSha, pushed }, problem) {
  * refused, otherwise after `maxTries` cycles; Exodia goes on trying all the same, because it is free.
  */
 export function assessFailure(publication, error, { problem, tries = 0, maxTries }) {
-  const isFinal = isDefinitiveGitRefusal(error);
+  const isFinal = isDefinitiveGitRefusal(error) || isWorkIncident(error);
   const isHandedOver = isFinal || isPushDeclined(error) || tries >= maxTries;
   // What git refuses is looked for on the local branch, wherever an earlier push got to.
   const reason = describeUnpublished(isFinal ? { ...publication, pushed: false } : publication, problem);
@@ -43,7 +44,8 @@ export function holdsCommit(pullRequest, { commitSha, pushed, committedAt }) {
  * `state` is "committed" until the pull request is open (`kind` "ticket") or the review is
  * answered (`kind` "round"), then "published". `commitSha` is the last commit Exodia made, and
  * `committedAt` when. `tries` counts the runs that could not publish it; `handedOver` says that a
- * person was told.
+ * person was told. `remote` is there when nobody could check whether something else was pushed
+ * during the work: that is done before the push.
  */
 export class PublicationStore {
   constructor(filePath) {

@@ -245,6 +245,7 @@
         "getPullRequestFailureOutput",
         "replyToPullRequestComment",
         "inspectWorktree",
+        "listRemoteRefs",
         "prepareWorktree",
         "createBranch",
         "checkoutBranch",

@@ -10,7 +10,7 @@ Each control names an automated test in `tests/`. A test proves that the control
 | --- | --- | --- | --- |
 | [Author of a ticket](#1-the-author-of-a-ticket) | make the agent change or leak something | untrusted-data markers, path allowlist, gates, human review | a harmful change inside an allowed path must be caught by the reviewer |
 | [A commenter on the pull request](#2-somebody-who-comments) | give Exodia work or approve it | named accounts only | a stolen account of a reviewer |
-| [The agent itself](#3-the-agent) | publish or do more than asked | restricted tools, git done by Exodia | allowlisted commands run code it wrote |
+| [The agent itself](#3-the-agent) | publish or do more than asked | restricted tools, git done by Exodia, no push address or sign-in for git | allowlisted commands run code it wrote; **branch protection on the server is required** |
 | [The target repository](#4-the-target-repository) | take over Exodia through files it contains | its settings, hooks and executables are not used | its tests run with your rights |
 | [Code written by the agent, run by the tests](#5-agent-written-code-run-by-npm-test) | read files, use the network | reduced environment, limits on time and output | **no sandbox: this is the largest remaining risk** |
 | [A web page or another local program](#6-another-program-or-web-page-on-the-machine) | control Exodia over HTTP | loopback, key, host check | a program of the same user can read the key |
@@ -142,6 +142,28 @@ If tickets can be written by people you do not trust with a shell on your machin
 - run it in a container or a virtual machine with only the worktree inside, and limit its network to the services it needs
 - set `agentRuntime.providers["claude-code"].allowCommands` to `false` and leave `preflightCommands` empty, so that nothing the agent writes is executed locally, and let your CI run the tests
 
+### Pushing past Exodia
+
+The agent and the checks start with an environment in which git has no address to push to, no credential helper, no SSH agent and nobody to ask for a password. Nothing is written to a git configuration file for this, so nothing is left behind if Exodia is killed. Exodia also compares the branches and tags of the remote, and the git settings of the worktree, before and after.
+
+| Control | Test |
+| --- | --- |
+| `git push` of the agent or of a check fails, to `origin` and to the address of the repository | [`publish-guard`](../tests/publish-guard.test.js): "a test written by the agent cannot push to main", "a test cannot push to the address of the repository either, or through a push address of its own" |
+| They get no way to sign in, also when `envPassthrough` names one | [`publish-guard`](../tests/publish-guard.test.js): "the agent and the checks get no way to sign in, and Exodia's own git keeps it" |
+| A push that happens all the same stops the ticket, nothing is published, and a person learns which branch | [`publish-guard`](../tests/publish-guard.test.js): "what a test pushes all the same stops the ticket, and a person learns which ref", "a base branch moved back is noticed too, also when the agent then gives up" |
+| A push of a colleague at the same time is not taken for one | [`publish-guard`](../tests/publish-guard.test.js): "what a colleague pushes during the work is no incident" |
+| Git settings of the worktree changed by the agent or a check are put back before Exodia's own git reads them, and stop the ticket | [`git-settings-guard`](../tests/git-settings-guard.test.js): "core.sshcommand changed by the agent does not reach Exodia's own git" and the same for the address, `insteadOf`, the credential helper and filters |
+| All this also after a kill | [`publish-guard`](../tests/publish-guard.test.js): "what a killed run left behind is put right by the next one, and the ticket goes to a person" |
+
+**What is left.** All of this stops accidents and an agent that tries the obvious. It does not stop a program that is determined to and runs with the rights of your user. Such a program can:
+
+- undo the settings in its environment, read an SSH key or a stored password from your home directory, and push with it. Exodia notices the push when the commit is in the worktree's own object database. It notices it **afterwards**: what is public is public
+- push from another clone, or call the interface of Bitbucket itself. Exodia does not notice that
+- put a commit that is public already on another branch, or delete a branch. Exodia cannot tell this from what a colleague does. The one exception is the commit under review in a pull request
+- change the git settings of your user (`~/.gitconfig`), programs on your `PATH`, or Exodia itself
+
+Therefore **branch protection on the server is required**, not optional: nobody but people may write to the base branch, and the account whose sign-in git finds on this machine may not either. Test it with a push that must be refused.
+
 ## 6. Another program or web page on the machine
 
 `serve` listens on HTTP so that the dashboard can control it.
@@ -165,9 +187,9 @@ If tickets can be written by people you do not trust with a shell on your machin
 | A write is repeated after a timeout | only reads are retried; a pull request without an answer is looked up first | [`mcp-client-policy`](../tests/mcp-client-policy.test.js): "external MCP client retries read-only actions only"; [`atlassian-cycle`](../tests/atlassian-cycle.test.js): "a pull request whose creation got no answer is looked up with a second request" |
 | The work goes to the wrong repository | the address `origin` pushes to must be the configured repository | [`atlassian-bridge`](../tests/atlassian-bridge.test.js): "an existing pull request is found on a later page, and only in the configured repository"; [`bridge-worktree-lifecycle`](../tests/bridge-worktree-lifecycle.test.js): "pushBranch refuses a remote that is not the configured repository, and a server that cannot open the pull request" |
 | A failed sign-in or a server that is down | checked before the first paid call; lost paid work is limited | [`atlassian-cycle`](../tests/atlassian-cycle.test.js): "an account without access to Bitbucket is found out before anything is paid for", "paid work that is lost with the server is not paid for in every cycle" |
-| Finished work without a pull request | kept and published later, for free | [`atlassian-cycle`](../tests/atlassian-cycle.test.js): "a pull request that could not be opened is opened later, without paying or pushing again"; [`unattended-publishing`](../tests/unattended-publishing.test.js): "no new ticket is paid for while nothing can be pushed, also after a person was told" |
+| Finished work without a pull request | kept and published later, for free | [`atlassian-cycle`](../tests/atlassian-cycle.test.js): "a pull request that could not be opened is opened later, without paying or pushing again"; [`unattended-refused-pushes`](../tests/unattended-refused-pushes.test.js): "no new ticket is paid for while nothing can be pushed, also after a person was told" |
 | A pull request of somebody else with the same branch name | taken over only if it holds the commit Exodia made | [`unattended-publishing`](../tests/unattended-publishing.test.js): "the pull request of another branch with the same name is not taken over" |
-| A ticket that kills the process each time | a kill during paid work counts as an attempt | [`unattended-publishing`](../tests/unattended-publishing.test.js): "a ticket that kills the process each time is given up" |
+| A ticket that kills the process each time | a kill during paid work counts as an attempt | [`unattended-once-paid`](../tests/unattended-once-paid.test.js): "a ticket that kills the process each time is given up" |
 | A ticket that costs money again and again | budget per cycle, attempts per ticket | [`unattended-limits`](../tests/unattended-limits.test.js): "a ticket that exceeds the run budget waits, lets others go first and is given up in the end" |
 | A diagnostic write reaches production | refused unless the server declares the target as non-production | [`bridge-http-transport`](../tests/bridge-http-transport.test.js): "run recording writes only to a target the server declares as non-production" |
 

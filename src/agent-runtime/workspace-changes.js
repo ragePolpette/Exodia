@@ -6,7 +6,7 @@ const maxDiffLength = 60000;
 export async function listWorkspaceChanges(cwd) {
   try {
     const [tracked, untracked] = await Promise.all([
-      runGit(cwd, ["diff", "--name-only", "--no-renames", "--relative", "-z", "HEAD"], { raw: true }),
+      runGit(cwd, ["diff", "--name-only", "--no-renames", "--ignore-submodules=dirty", "--relative", "-z", "HEAD"], { raw: true }),
       runGit(cwd, ["ls-files", "--others", "--exclude-standard", "-z"], { raw: true })
     ]);
     return [...new Set(`${tracked}${untracked}`.split("\0").filter(Boolean))];
@@ -26,7 +26,7 @@ export async function readWorkspaceDiff(cwd) {
     // --text: the worktree may declare its own files binary, which would hide their content.
     const diff = await runGit(
       cwd,
-      ["diff", "--text", "--no-ext-diff", "--no-textconv", "--no-renames", "--relative", "HEAD"],
+      ["diff", "--text", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=dirty", "--relative", "HEAD"],
       { raw: true }
     );
     return { changedFiles, diff: diff.slice(0, maxDiffLength), truncated: diff.length > maxDiffLength };

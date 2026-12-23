@@ -9,6 +9,10 @@ const maxBuffer = 50 * 1024 * 1024;
 // This directory does not exist: git finds no hook in it.
 const noHooks = path.join(import.meta.dirname, "no-git-hooks");
 
+// A replaced object would show Exodia another content than the one it pushes. The inside of a submodule
+// has settings of its own, which git would follow there; Exodia never publishes what is in it.
+const ownView = ["-c", "core.useReplaceRefs=false", "-c", "diff.ignoreSubmodules=dirty"];
+
 // Keys of Exodia's own services. Git needs the rest of the environment for its credential helpers.
 const serviceKeyPattern = /^(?:MCP_|ATLASSIAN_|EXODIA_|ANTHROPIC_|OPENAI_|OPENROUTER_|CLAUDE_CODE_)/i;
 
@@ -46,11 +50,15 @@ function describeFailure(args, { stderr = "", message }) {
  * Runs git in a worktree whose content is not trusted: by full path, without the keys of Exodia's
  * services and, unless `hooks` asks for them, without the hooks and the monitor of the repository.
  */
-export async function runGit(cwd, args, { raw = false, hooks = false, env = buildGitEnv() } = {}) {
-  const hardening = hooks ? [] : ["-c", `core.hooksPath=${noHooks}`];
+export async function runGit(cwd, args, { raw = false, hooks = false, env = buildGitEnv(), input = "" } = {}) {
+  const hardening = [...(hooks ? [] : ["-c", `core.hooksPath=${noHooks}`]), "-c", "core.fsmonitor=false", ...ownView];
   const options = { cwd, env, windowsHide: true, maxBuffer };
   try {
-    const { stdout } = await execFileAsync(resolveGit(), [...hardening, "-c", "core.fsmonitor=false", ...args], options);
+    const running = execFileAsync(resolveGit(), [...hardening, ...args], options);
+    // Git may end before it has read everything; its exit code tells the story.
+    running.child.stdin?.on("error", () => {});
+    running.child.stdin?.end(input);
+    const { stdout } = await running;
     return raw ? stdout : stdout.trim();
   } catch (error) {
     // Without this the message repeats the whole command line, with the paths of this machine.
@@ -86,7 +94,7 @@ export function parsePorcelainZ(output) {
 /** Every path that differs from HEAD, staged or not. A rename counts as a removal and an addition. */
 export async function listChangedPaths(cwd) {
   return parsePorcelainZ(
-    await runGit(cwd, ["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all"], { raw: true })
+    await runGit(cwd, ["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=dirty"], { raw: true })
   );
 }
 

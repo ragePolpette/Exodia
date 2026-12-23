@@ -19,12 +19,12 @@ async function renameWithRetry(source, target) {
   }
 }
 
-export async function writeFileAtomic(filePath, content) {
+export async function writeFileAtomic(filePath, content, { mode } = {}) {
   const directory = path.dirname(filePath);
   await mkdir(directory, { recursive: true });
   const tempPath = path.join(directory, `.${path.basename(filePath)}.${process.pid}.${randomUUID()}.tmp`);
   try {
-    await writeFile(tempPath, content, "utf8");
+    await writeFile(tempPath, content, { encoding: "utf8", mode });
     await renameWithRetry(tempPath, filePath);
   } catch (error) {
     await rm(tempPath, { force: true });

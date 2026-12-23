@@ -27,6 +27,9 @@ function describeExecution(entry, dryRun) {
   if (entry.reasonCode === "worktree_claimed") {
     return result("execution", "triaged", entry.reason, { reasonCode: entry.reasonCode, retry: "later" });
   }
+  if (entry.incident) {
+    return result("execution", "needs_human", entry.reason, extras);
+  }
   if (entry.status === "blocked" && entry.retryable) {
     // The tests ran out of time or did not start: worth another try, but it does count as one.
     return result("execution", "failed", entry.reason, { ...extras, retry: "failed" });

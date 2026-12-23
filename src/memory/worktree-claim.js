@@ -1,6 +1,9 @@
 import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { describeCurrentProcess, isHolderGone, isOwnRecord } from "../scheduling/process-liveness.js";
+import { assertNothingPushed } from "../execution/remote-watch.js";
+import { settleGitSettings } from "../process/git-settings.js";
+import { isWorkIncident } from "../process/work-incident.js";
 import { writeFileAtomic } from "./atomic-write.js";
 
 /** Key shared by every machine working on the same checkout: never an absolute path. */
@@ -13,7 +16,8 @@ export function buildWorktreeKey({ workspaceRoot = "", repoTarget = "" } = {}) {
 }
 
 /** What is left to tidy up in the worktree itself, as opposed to the claims. */
-const noWork = Object.freeze({ branchName: "", ticketKey: "", checkedOut: false, previousBranch: "" });
+const notWatched = Object.freeze({ gitSettings: null, remote: null });
+const noWork = Object.freeze({ branchName: "", ticketKey: "", checkedOut: false, previousBranch: "", ...notWatched });
 
 /**
  * Advisory lock on a worktree through llm-memory. Another holder blocks the ticket; an
@@ -92,9 +96,17 @@ export class WorktreeClaims {
     await this.saveJournal();
   }
 
+  /** The agent and the checks run now: what they must not change, for the next run if this one is killed. */
+  async markWatched({ gitSettings, remote }) {
+    this.work = { ...this.work, gitSettings, remote };
+    await this.saveJournal();
+  }
+
   /** Changes were left behind: the journal stays, and the next run sets them aside. */
   markUntidy() {
     this.untidy = true;
+    // Those were looked at already, and a person may change them before the next run.
+    this.work = { ...this.work, ...notWatched };
   }
 
   async release(claim) {
@@ -112,7 +124,7 @@ export class WorktreeClaims {
       }
     }
     if (!this.untidy) {
-      this.work = this.active.size > 0 ? { ...this.work, branchName: "", ticketKey: "" } : { ...noWork };
+      this.work = this.active.size > 0 ? { ...this.work, branchName: "", ticketKey: "", ...notWatched } : { ...noWork };
     }
     await this.saveJournal();
   }
@@ -140,7 +152,8 @@ export class WorktreeClaims {
       return;
     }
     const claims = [...[...this.active].map(([worktree, { agentId }]) => ({ worktree, agentId })), ...this.unreleased];
-    await writeFileAtomic(this.journalFile, JSON.stringify({ ...describeCurrentProcess(), ...this.work, claims }));
+    // Only for this user: the git settings of the worktree may hold a password.
+    await writeFileAtomic(this.journalFile, JSON.stringify({ ...describeCurrentProcess(), ...this.work, claims }), { mode: 0o600 });
   }
 
   async readJournal() {
@@ -154,13 +167,17 @@ export class WorktreeClaims {
   /**
    * Cleans up after a run that was killed or could not finish: frees its claims and stashes what
    * it left in the worktree. The caller holds the run lock, so a journal of this very process is a
-   * leftover too. Whatever cannot be done now stays in the journal for the next run.
+   * leftover too. Whatever cannot be done now stays in the journal for the next run. `incident` is
+   * set when the killed run had left changed git settings behind, or something it pushed.
    */
   async recover(bitbucketAdapter) {
     const journal = this.journalFile && this.active.size === 0 ? await this.readJournal() : null;
     if (!journal || !(isOwnRecord(journal) || isHolderGone(journal))) {
       return null;
     }
+
+    // Before anything else: the next git command reads them.
+    let incident = await settleGitSettings(journal.gitSettings);
 
     // Journals of earlier versions name one claim, at the top level.
     const claims = journal.claims ?? [{ worktree: journal.worktree, agentId: journal.agentId }];
@@ -180,10 +197,27 @@ export class WorktreeClaims {
       });
       result.stashed = stashed;
     }
+    incident ??= await this.findPushedRefs(journal.remote, bitbucketAdapter);
     this.untidy = false;
     this.work = { ...noWork };
     await this.saveJournal();
     this.logger?.warn?.("Recovered the worktree of an interrupted run", result);
-    return result;
+    return { ...result, incident };
+  }
+  /** What the killed run pushed past Exodia. Without the remote there is no answer, and nobody waits for one. */
+  async findPushedRefs(remote, bitbucketAdapter) {
+    if (!remote || !bitbucketAdapter?.listRemoteRefs) {
+      return null;
+    }
+    try {
+      await assertNothingPushed(bitbucketAdapter.workspaceRoot, bitbucketAdapter, remote);
+      return null;
+    } catch (error) {
+      if (isWorkIncident(error)) {
+        return error;
+      }
+      this.logger?.warn?.("The remote could not be compared with its state before the interrupted run", { error: error.message });
+      return null;
+    }
   }
 }

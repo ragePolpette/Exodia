@@ -90,13 +90,13 @@ When something is unclear, the ticket stops. If the human-in-the-loop channel is
 ## What makes it safe to leave alone
 
 - **Deny by default.** A repository without a path allowlist gets no commits. Real writing needs several explicit settings, and `doctor` fails line by line when one is missing.
-- **The agent does not publish.** It edits files. Exodia commits only allowlisted paths and pushes one commit it made itself. Commits made by the agent or by the tests are never pushed, and there is no force push.
+- **The agent does not publish.** It edits files. Exodia commits only allowlisted paths and pushes one commit it made itself. Commits made by the agent or by the tests are never pushed, and there is no force push. The agent and the tests get no push address, no credential helper and no SSH agent. If something is pushed from the worktree all the same, Exodia notices it, stops the ticket and names the branch.
 - **The agent runs restricted.** Hooks, settings and MCP servers committed in the target repository are not loaded. Three of the four phases have read-only tools. If the installed CLI does not support a restriction, the call fails instead of running without it.
 - **Model confidence is not trusted.** It can lower the assessment made by the configured rules, not raise it.
 - **Only named people count.** Comments from anyone else do not reach the agent.
 - **Everything is bounded:** rounds, attempts, open pull requests, diff size, time, and money.
 
-The main risk that remains: running `npm test` runs code the agent has just written, with the rights of your user. Use a separate user or a container if that matters to you. [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) lists each attacker, the control, the test that proves it, and what is left.
+The main risk that remains: running `npm test` runs code the agent has just written, with the rights of your user. A program that is determined to can undo the block of `git push`, read the credentials of your user and use them; Exodia notices such a push, but only afterwards. So **protect the base branch on the server**: only people may write to it. Use a separate user or [the containers](docs/CONTAINER.md) if the rest matters to you. [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) lists each attacker, the control, the test that proves it, and what is left.
 
 ## What it costs and how long it takes
 

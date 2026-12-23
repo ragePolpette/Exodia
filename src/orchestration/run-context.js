@@ -16,6 +16,7 @@ import { findForbiddenActions, listNeededTools } from "./needed-tools.js";
 import { FileMemoryStore } from "../memory/file-memory-store.js";
 import { ChildRegistry } from "../process/child-registry.js";
 import { TicketWorkflowStore } from "./ticket-workflow-store.js";
+import { WorkItemStore } from "./work-item-store.js";
 
 export const recoveryFailedCode = "RECOVERY_FAILED";
 
@@ -186,6 +187,18 @@ export async function checkBitbucketAccess({ config, executionEnabled }, { adapt
   }
 }
 
+/** The ticket whose work was killed after an incident goes to a person, and not to the next cycle. */
+async function handOver(config, { ticketKey, incident }) {
+  const workItems = new WorkItemStore(config.unattended.workItemsFile);
+  const item = await workItems.get(ticketKey);
+  await workItems.update(ticketKey, {
+    status: "needs_human",
+    reason: incident.message,
+    attempts: { count: config.unattended.maxAttemptsPerTicket, retryAt: "" },
+    ...(item?.followUp ? { followUp: { ...item.followUp, state: "needs_human" } } : {})
+  });
+}
+
 /** Ends the processes of a killed run and tidies up its worktree. The caller holds the run lock. */
 export async function recoverInterruptedRun({ config, executionEnabled, dryRun, logger }, services) {
   const ended = await services.childRegistry.endLeftovers();
@@ -196,7 +209,10 @@ export async function recoverInterruptedRun({ config, executionEnabled, dryRun, 
     return;
   }
   try {
-    await services.executionAgent.worktreeClaims.recover(services.adapters.bitbucket);
+    const recovered = await services.executionAgent.worktreeClaims.recover(services.adapters.bitbucket);
+    if (recovered?.incident && recovered.ticketKey) {
+      await handOver(config, recovered);
+    }
   } catch (cause) {
     const error = new Error(`the worktree of an interrupted run could not be tidied up: ${cause.message}`, { cause });
     error.code = recoveryFailedCode;

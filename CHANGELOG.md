@@ -6,6 +6,9 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
+- The agent and the configured checks can no longer push: git has no push address, no credential helper, no SSH agent and no prompt in their environment. A test the agent had written could push to `main` before. Exodia also compares the refs of the remote before and after. Something pushed from the worktree all the same stops the ticket (`needs_human`, reason code `PUSHED_DURING_WORK`) and the reason names the ref. A push of a colleague does not.
+- The git settings of the worktree (`.git/config`, `config.worktree`, `info/attributes`, and the hooks if they are switched on) are put back after every call of the agent and every check, before Exodia's own git reads them, also after a kill. If they were changed, the ticket goes to a person (`GIT_SETTINGS_CHANGED`). Harmless settings that tools write, such as `core.hooksPath`, do not count.
+- New action of the bridge, `listRemoteRefs`. **If you limit the actions with `mcpBridge.allowedActionsByServer`, add it**; `doctor` and every run say so.
 - Documentation in `docs/`: architecture, threat model with the test behind each control, configuration, operations, and a case study with the measured live runs. The README is shorter and points there. The hygiene scan covers `docs/` and `SECURITY.md`.
 - `npm run demo`: the whole unattended loop in a throwaway repository, without credentials: ticket, pull request, review round, two attempts to take over the agent, merge, lesson, and a second ticket that uses it. The agent is scripted; `npm run demo -- --live` uses `claude -p`, and `--memory <url>` a running `llm-memory`. See `demo/README.md`.
 - CI runs the tests and the scripted demo on Linux and Windows.

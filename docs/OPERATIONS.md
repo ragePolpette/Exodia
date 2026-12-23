@@ -184,6 +184,8 @@ cron has a short `PATH`: `claude`, `git` and `npm` must be on it.
 | `EXECUTION_POLICY_MISMATCH`, or `doctor` reports `allowedRepositories` | the list does not contain the `repoId`, written without the workspace |
 | `MCP_ACTION_NOT_ALLOWED` | `mcpBridge.allowedActionsByServer` lacks an action this run needs; the message names it |
 | The push is refused before it starts | `origin` does not lead to `workspaceId`/`repoId`, or its host is not in `allowedRemoteHosts` |
+| `needs_human`, `PUSHED_DURING_WORK` | the agent or a check pushed the branch or tag that the reason names, past Exodia. Look at it on the server and undo it there. Then make sure that the base branch is protected |
+| `needs_human`, `GIT_SETTINGS_CHANGED` | the agent or a check changed the git settings of the worktree that the reason names, or you did while Exodia worked. They are back as they were. What was there is kept next to the file, with the ending `.exodia-replaced` |
 | `blocked`, changed paths outside allowlist | the change needs a folder that `allowedPathPrefixesByRepo` does not contain |
 | Tests pass by hand but fail in Exodia | they need a variable that is not passed on: `verification.envPassthrough` |
 | The worktree is not clean | somebody worked in it. Commit or stash; Exodia does not touch changes that are not its own |

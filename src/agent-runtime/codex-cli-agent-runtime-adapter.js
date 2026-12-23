@@ -150,11 +150,11 @@ export class CodexCliAgentRuntimeAdapter extends AgentRuntimeAdapter {
         EXODIA_AGENT_RUNTIME_WORKSPACE_ROOT: this.config.workspaceRoot || process.cwd()
       }
     });
-    return runJsonCommand({
+    return this.runGuarded(cwd, childEnv, (env) => runJsonCommand({
       command: providerConfig.command,
       args: providerConfig.args ?? [],
       cwd,
-      env: childEnv,
+      env,
       input: {
         phase,
         provider: this.provider,
@@ -168,6 +168,6 @@ export class CodexCliAgentRuntimeAdapter extends AgentRuntimeAdapter {
       provider: this.provider,
       phase,
       model: this.model
-    });
+    }));
   }
 }

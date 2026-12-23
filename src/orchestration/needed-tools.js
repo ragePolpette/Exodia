@@ -44,6 +44,7 @@ function listVitalActions(run) {
             "findClosedPullRequests",
             "openPullRequest",
             "inspectWorktree",
+            "listRemoteRefs",
             "prepareWorktree",
             "createBranch",
             "checkoutBranch",

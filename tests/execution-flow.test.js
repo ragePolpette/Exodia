@@ -817,6 +817,7 @@ test("mcp execution can create branch, commit and pull request when config is co
           branchName: "gen-329-real-mcp-execution",
           workspaceRoot: repoWorkspace
         },
+        "atlassian.listRemoteRefs": { refs: {} },
         "atlassian.createCommit": {
           commitSha: "abc123"
         },
@@ -931,6 +932,7 @@ test("mcp execution accepts nested pull request responses", async () => {
           branchName: "fix/GEN-332-normalize-nested-pr-response",
           workspaceRoot: repoWorkspace
         },
+        "atlassian.listRemoteRefs": { refs: {} },
         "atlassian.createCommit": {
           commitSha: "abc332"
         },
@@ -1150,6 +1152,7 @@ test("execution can ignore an already open pull request when retry mode disables
           branchName: "feat/GEN-331-ignore-existing-pr-for-retry",
           workspaceRoot: repoWorkspace
         },
+        "atlassian.listRemoteRefs": { refs: {} },
         "atlassian.createCommit": {
           commitSha: "def456"
         },

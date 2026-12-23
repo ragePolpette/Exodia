@@ -9,6 +9,7 @@ import { McpToolError } from "./tool-call.js";
 const exodiaRepositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const worktreeActions = new Set([
   "inspectWorktree",
+  "listRemoteRefs",
   "prepareWorktree",
   "createBranch",
   "checkoutPullRequestBranch",
@@ -75,7 +76,7 @@ async function assertTicketWorktree(workspaceRoot) {
 }
 
 async function assertCleanWorktree(workspaceRoot) {
-  const status = await runGit(workspaceRoot, ["status", "--porcelain", "--untracked-files=all"]);
+  const status = await runGit(workspaceRoot, ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=dirty"]);
   if (status) {
     throw gitError(
       "GIT_WORKTREE_DIRTY",
@@ -205,6 +206,13 @@ async function checkOutFrom(workspaceRoot, branchName, startPoint) {
     commitSha: await resolveCommit(workspaceRoot, "HEAD"),
     ...(backupRef ? { backupRef } : {})
   };
+}
+
+/** Every branch and tag of the remote with its object. Fetches nothing. */
+async function listRemoteRefs(workspaceRoot) {
+  const listed = await runRemoteGit(workspaceRoot, ["ls-remote", "--heads", "--tags", "--refs", "origin"]);
+  const entries = listed.split(/\r?\n/).filter(Boolean).map((line) => line.split("\t"));
+  return Object.fromEntries(entries.map(([objectName, ref]) => [ref, objectName]));
 }
 
 /** The branch of an earlier pull request may still be there: its name is not reused. */
@@ -360,6 +368,10 @@ export async function handleGitWorktreeAction(action, payload) {
   if (action === "inspectWorktree") {
     await assertCleanWorktree(workspaceRoot);
     return { currentBranch: await readCurrentBranch(workspaceRoot) };
+  }
+
+  if (action === "listRemoteRefs") {
+    return { refs: await listRemoteRefs(workspaceRoot) };
   }
 
   if (action === "prepareWorktree") {

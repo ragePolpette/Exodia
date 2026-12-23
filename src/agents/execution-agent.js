@@ -10,8 +10,11 @@ import { resolveVerificationLoops } from "../agent-runtime/agent-runtime-contrac
 import { isDeferredStatus } from "../contracts/harness-contracts.js";
 import { createRunCancelledError, deferredStatusOf, isDeferredError, isRunStoppedError } from "../agent-runtime/runtime-usage-ledger.js";
 import { buildChangeNames, toPublishableTicket } from "../execution/change-names.js";
+import { assertNothingPushed, readRemoteState } from "../execution/remote-watch.js";
 import { assessFailure, holdsCommit } from "../execution/publication-store.js";
 import { describeBridgeCode, isServiceOutage } from "../mcp/service-outage.js";
+import { readGitSettings } from "../process/git-settings.js";
+import { isWorkIncident } from "../process/work-incident.js";
 import { redactText } from "../security/redaction.js";
 
 function unique(values) {
@@ -98,7 +101,11 @@ export class ExecutionAgent {
     this.promptContextBuilder = new AgentPromptContextBuilder(runtimePromptConfig ?? {});
     this.abortSignal = abortSignal;
     this.service = new ExecutionService();
-    this.verificationService = new VerificationService(verificationConfig, { abortSignal, childRegistry });
+    this.verificationService = new VerificationService(verificationConfig, {
+      abortSignal,
+      childRegistry,
+      runGitHooks: bitbucketAdapter.options?.runGitHooks === true
+    });
   }
 
   async preparePromptContext() {
@@ -262,6 +269,53 @@ export class ExecutionAgent {
     }
   }
 
+  /**
+   * Notes what is public and what git is told to do, before the agent and the checks run. Also on
+   * disk, so that the next run can put the settings back and look at the remote after a crash.
+   */
+  async watchWorktree(executionMode, options) {
+    if (executionMode !== "real" || !this.bitbucketAdapter.listRemoteRefs) {
+      return null;
+    }
+    const workspaceRoot = this.resolveWorkspaceRoot();
+    const remote = await readRemoteState(workspaceRoot, this.bitbucketAdapter, options);
+    const gitSettings = await readGitSettings(workspaceRoot, { hooks: this.verificationService.runGitHooks });
+    await this.worktreeClaims.markWatched({ remote, gitSettings });
+    return remote;
+  }
+
+  /**
+   * Runs a part of the work and then makes sure that nothing was pushed meanwhile, however it ended.
+   * When the remote does not answer, `remote.unread` says so and the check is made before the push:
+   * finished work is not lost with the network.
+   */
+  async whileWatching(remote, work) {
+    let result;
+    let failure = null;
+    try {
+      result = await work();
+    } catch (error) {
+      failure = error;
+    }
+    if (remote && !isWorkIncident(failure)) {
+      try {
+        await assertNothingPushed(this.resolveWorkspaceRoot(), this.bitbucketAdapter, remote);
+        remote.unread = false;
+      } catch (error) {
+        if (isWorkIncident(error)) {
+          failure = error;
+        } else {
+          remote.unread = true;
+          this.logger?.warn?.("The remote could not be compared with its state before the work", { error: error.message });
+        }
+      }
+    }
+    if (failure) {
+      throw failure;
+    }
+    return result;
+  }
+
   async runImplementationVerification({
     item,
     scopedTicket,
@@ -305,7 +359,7 @@ export class ExecutionAgent {
         previousAttempts: attempts
       });
     } catch (error) {
-      if (isRunStoppedError(error)) {
+      if (isRunStoppedError(error) || isWorkIncident(error)) {
         throw error;
       }
 
@@ -758,6 +812,13 @@ export class ExecutionAgent {
       if (state.publication) {
         return await this.leaveUnpublished(scopedTicket, state.publication, executionMode, error);
       }
+      if (isWorkIncident(error)) {
+        this.logger?.error?.("Work stopped by an incident", { ticketKey: scopedTicket.key, reasonCode: error.code, reason: error.message });
+        return await this.finishWithoutPullRequest(scopedTicket, state, executionMode, "blocked", error.message, {
+          reasonCode: error.code,
+          incident: true
+        });
+      }
       if (isDeferredError(error)) {
         return await this.deferItem(scopedTicket, state, executionMode, error);
       }
@@ -910,7 +971,8 @@ export class ExecutionAgent {
       await this.bitbucketAdapter.checkoutBranch(scopedTicket, payload.branchName);
     }
 
-    const implementationLoop = await this.runImplementationLoop({
+    const remote = await this.watchWorktree(executionMode);
+    const implementationLoop = await this.whileWatching(remote, () => this.runImplementationLoop({
       item,
       scopedTicket,
       implementationPrompt: prompts.implementationPrompt,
@@ -919,7 +981,7 @@ export class ExecutionAgent {
       payload,
       analysisArtifact,
       diagnostics
-    });
+    }));
     payload = implementationLoop.payload;
     const implementation = implementationLoop.implementation;
     const implementationExtras = this.buildImplementationExtras(implementationLoop);
@@ -1010,7 +1072,9 @@ export class ExecutionAgent {
       };
     }
 
-    const preflightResult = await this.runPreflightChecks(item, scopedTicket, payload, executionMode);
+    const preflightResult = await this.whileWatching(remote, () =>
+      this.runPreflightChecks(item, scopedTicket, payload, executionMode)
+    );
     const diffExtras = preflightResult.diffStat ? { diffStat: preflightResult.diffStat } : {};
     if (preflightResult.status !== "approved") {
       return this.finishWithoutPullRequest(
@@ -1093,6 +1157,7 @@ export class ExecutionAgent {
       branchName: payload.branchName,
       startSha: payload.startSha,
       commitSha: commitResult?.commitSha ?? "",
+      ...(remote?.unread ? { remote } : {}),
       committedAt: new Date().toISOString(),
       commitMessage: payload.commitMessage,
       title: payload.pullRequestTitle,
@@ -1147,6 +1212,14 @@ export class ExecutionAgent {
     );
   }
 
+  /** The check that could not be made when the work ended. */
+  async assertStillUntouched(publication) {
+    if (publication.remote) {
+      await assertNothingPushed(this.resolveWorkspaceRoot(), this.bitbucketAdapter, publication.remote);
+      delete publication.remote;
+    }
+  }
+
   /** The pull request that has this commit already, also a closed one: whoever closed it wants no second one. */
   async findPublished(publication) {
     const { ticket, branchName } = publication;
@@ -1167,6 +1240,7 @@ export class ExecutionAgent {
     let pullRequest = resume ? await this.findPublished(publication) : null;
     // After the hand-over a person decides about a branch that is public: if it is gone, it stays gone.
     if (!pullRequest && !(publication.handedOver && publication.pushed)) {
+      await this.assertStillUntouched(publication);
       const push = await this.bitbucketAdapter.pushBranch?.(ticket, branchName, {
         commitSha,
         startSha,

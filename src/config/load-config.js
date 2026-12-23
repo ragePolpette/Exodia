@@ -8,6 +8,8 @@ import {
 import { normalizeSchedulingConfig } from "../scheduling/scheduling-service.js";
 import { normalizeAgentRuntimeConfig } from "../agent-runtime/agent-runtime-contracts.js";
 import { normalizeAtlassianConfig, normalizeMemoryMcpConfig, normalizeSqlDbMcpConfig } from "./adapter-config.js";
+import { assertKnownSettings } from "./known-settings.js";
+import { describeSuggestion } from "./suggest-name.js";
 import { normalizeFollowUpConfig, normalizeUnattendedConfig } from "./unattended-config.js";
 import { defaultRetryableActions } from "../mcp/create-mcp-client.js";
 
@@ -232,6 +234,7 @@ const defaultConfig = {
     maxPullRequestTitleLength: 120,
     allowedPathPrefixesByRepo: {},
     preflightCommands: [],
+    allowNoChecks: false,
     allowedCommandPrefixes: [
       ["npm", "test"],
       ["npm", "run", "lint"],
@@ -251,7 +254,7 @@ const defaultConfig = {
     sensitiveScan: {
       enabled: false,
       workspaceRoot: "",
-      includePaths: ["src", "tests", "config", "demo", "docs", "README.md", "SECURITY.md", "package.json"],
+      includePaths: ["src", "tests", "config", "demo", "deploy", "docs", "examples", "README.md", "SECURITY.md", "package.json"],
       forbiddenLiteralPatterns: [],
       forbiddenRegexPatterns: [],
       exampleFiles: []
@@ -456,13 +459,17 @@ function normalizeLoggingConfig(config = {}) {
 function normalizeWorkflowConfig(config = {}) {
   const humanApprovalPolicy = `${config.humanApprovalPolicy ?? "skip"}`.trim() || "skip";
   const supportedPolicies = ["skip", "always", "on_low_confidence"];
+  if (!supportedPolicies.includes(humanApprovalPolicy)) {
+    throw new Error(
+      `workflow.humanApprovalPolicy must be one of ${supportedPolicies.join(", ")}, not "${humanApprovalPolicy}"${describeSuggestion(humanApprovalPolicy, supportedPolicies)}`
+    );
+  }
 
   return {
     enabled: config.enabled ?? true,
     stateFile: `${config.stateFile ?? "./data/workflow-state.json"}`.trim() || "./data/workflow-state.json",
-    humanApprovalPolicy: supportedPolicies.includes(humanApprovalPolicy)
-      ? humanApprovalPolicy
-      : "skip"
+    humanApprovalPolicy,
+    commentOnStop: config.commentOnStop !== false
   };
 }
 
@@ -477,11 +484,31 @@ function resolveConfigRelativePath(configDirectory, value) {
     : path.resolve(configDirectory, candidate);
 }
 
+async function readConfigFile(filePath) {
+  let text;
+  try {
+    text = await readFile(filePath, "utf8");
+  } catch (error) {
+    throw new Error(error.code === "ENOENT" ? `The configuration ${filePath} does not exist` : `The configuration cannot be read: ${error.message}`, {
+      cause: error
+    });
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(text.replace(/^\uFEFF/, ""));
+  } catch (error) {
+    throw new Error(`The configuration ${filePath} is not valid JSON: ${error.message}`, { cause: error });
+  }
+  if (!isObject(parsed)) {
+    throw new Error(`The configuration ${filePath} must be a JSON object`);
+  }
+  return parsed;
+}
+
 export async function loadConfig(configPath) {
   const resolvedPath = path.resolve(configPath);
   const configDirectory = path.dirname(resolvedPath);
-  const raw = await readFile(resolvedPath, "utf8");
-  const parsed = JSON.parse(raw);
+  const parsed = await readConfigFile(resolvedPath);
   const merged = deepMerge(defaultConfig, {
     ...parsed,
     adapters: normalizeAdaptersConfig(parsed.adapters)
@@ -493,7 +520,7 @@ export async function loadConfig(configPath) {
   const normalizedAgentRuntimeConfig = normalizeAgentRuntimeConfig(merged.agentRuntime);
   const normalizedWorkflowConfig = normalizeWorkflowConfig(merged.workflow);
 
-  return {
+  const loaded = {
     ...merged,
     targeting: normalizedTargetingConfig,
     interaction: {
@@ -551,6 +578,12 @@ export async function loadConfig(configPath) {
       filePath: path.resolve(configDirectory, merged.memory.filePath)
     }
   };
+  // Last, so that a setting that was replaced gets the message that says by what.
+  assertKnownSettings(
+    { ...parsed, adapters: normalizeAdaptersConfig(parsed.adapters) },
+    { ...defaultConfig, agentRuntime: normalizeAgentRuntimeConfig(defaultConfig.agentRuntime) }
+  );
+  return loaded;
 }
 
 

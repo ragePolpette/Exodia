@@ -1,3 +1,5 @@
+import { describeSuggestion } from "../config/suggest-name.js";
+
 export { withRunLock } from "./run-lock.js";
 
 const supportedScheduledCommands = new Set(["run", "triage", "execute"]);
@@ -23,7 +25,9 @@ export function resolveScheduleProfile(schedulingConfig = {}, profileName = "") 
 
   const profile = schedulingConfig.profiles?.[normalizedName];
   if (!profile) {
-    throw new Error(`Unknown scheduling profile: ${normalizedName}`);
+    throw new Error(
+      `Unknown scheduling profile: ${normalizedName}${describeSuggestion(normalizedName, Object.keys(schedulingConfig.profiles ?? {}))}`
+    );
   }
 
   const command = `${profile.command ?? "run"}`.trim();

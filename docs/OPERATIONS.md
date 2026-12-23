@@ -240,4 +240,11 @@ There is no command for this. Switch Exodia off, delete the entry of the ticket 
 | `schedule-run` | a profile from `scheduling.profiles` |
 | `audit`, `review` | hygiene and publish checks of this repository |
 
-`node src/cli.js --help` lists the options.
+`node src/cli.js --help` lists the options, and `--version` shows the version.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | done; also when a ticket stopped or when Exodia is paused |
+| 1 | the command failed; `doctor`, `audit` or `review` found a problem; `monitor` found failed runs; `cycle` was skipped |
+| 2 | a mistake on the command line; nothing was started |
+| 130 | stopped by a signal |

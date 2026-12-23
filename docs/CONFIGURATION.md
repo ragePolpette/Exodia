@@ -23,6 +23,8 @@ Paths in the configuration are resolved from the folder of the configuration fil
 - `mcpBridge.args` and the paths in it are resolved from the folder you start Exodia in; start it in the root of this repository
 - state files that are not configured go to a `data/` folder next to the configuration file
 
+A setting that Exodia does not know stops every command and is named with its full path. The names are checked, not every value.
+
 A configuration never contains a password or a token. It contains names of environment variables, and the process that starts Exodia sets them.
 
 ## A complete example
@@ -146,7 +148,7 @@ Exodia finds the servers in a TOML registry. [`config/codex.mcp.reference.toml`]
 
 `doctor` connects to each configured server and names the tools it does not find. It calls none of them.
 
-**llm-memory.** The project named in `projectId` is created at the first use. Unless you configure it otherwise, llm-memory sends the text of memories to an embeddings provider when a key is present. `MEMORY_EMBEDDING=off` keeps everything local and uses full-text search only.
+**llm-memory.** The project named in `projectId` is created at the first use. Unless you configure it otherwise, llm-memory sends the text of memories to an embeddings provider, **also when no key is set**. `MEMORY_EMBEDDING=off` keeps everything local and uses full-text search only; so does an address on your machine in `MEMORY_EMBEDDING_BASE_URL`, with vector search. See [Your data](DATA.md#llm-memory-and-embeddings).
 
 **llm-memory or llm-sql-db-mcp with a token.** Uncomment `bearer_token_env_var` in the registry, and list the same variable in `mcpBridge.envPassthrough`. The bridge does not see it otherwise, and `doctor` says so.
 
@@ -173,7 +175,7 @@ This is the way to go for unattended use.
 
 Use an account of its own for Exodia if you can. Its rights are the most Exodia can do in Jira and Bitbucket.
 
-The key of a service account works too. In your copy of the registry, replace the two `basic_…` lines with `bearer_token_env_var = "ATLASSIAN_SERVICE_ACCOUNT_KEY"`, and name that variable in `envPassthrough`.
+The key of a service account works too. In your copy of the registry, replace the two `basic_…` lines with `bearer_token_env_var = "ATLASSIAN_SERVICE_ACCOUNT_KEY"`, and name that variable in `envPassthrough`. According to Atlassian's documentation such a key also needs the scopes `read:me` and `read:account`.
 
 If `doctor` finds the Jira tools but not the Bitbucket ones, check the link and the permission groups first. The documentation says that a token is enough for Bitbucket. One user has reported that it was not; then try the browser.
 
@@ -269,7 +271,7 @@ Under `agentRuntime.providers["claude-code"]`:
 | `timeoutMs` | `900000` | time limit of one call |
 | `allowCommands` | `true` | `false` removes `Bash` from the implementation |
 | `auth` | `subscription` | `subscription` uses the CLI's sign-in and never forwards `ANTHROPIC_API_KEY`; `api-key` requires and forwards it |
-| `envPassthrough` | `[]` | additional variables for the agent, for example `HTTPS_PROXY` |
+| `envPassthrough` | `[]` | additional variables for the agent, for example `HTTPS_PROXY`, or `DISABLE_TELEMETRY` and `DISABLE_ERROR_REPORTING`, which do not reach the CLI otherwise |
 
 ### Verification
 

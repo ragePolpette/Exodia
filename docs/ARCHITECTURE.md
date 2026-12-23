@@ -31,8 +31,7 @@ flowchart LR
     runtime -->|"stdin and stdout"| claude["claude -p"]
     client -->|"one process per request"| bridge["run-bridge.js"]
     bridge --> git["git in the worktree"]
-    bridge --> jira["Jira MCP server"]
-    bridge --> bitbucket["Bitbucket MCP server"]
+    bridge --> atlassian["Atlassian MCP server<br/>Jira and Bitbucket"]
     bridge --> memory["llm-memory"]
     bridge --> sql["SQL MCP server<br/>optional, off by default"]
     claude --> worktree[("Target worktree")]
@@ -47,28 +46,38 @@ flowchart LR
 
 1. **Lock.** A second run on the same lock file is skipped.
 2. **Recover.** Work left by a killed run is tidied up. See [recovery](OPERATIONS.md#recovery).
-3. **Follow up.** For each pull request Exodia opened: read its state, comments and build. A merge becomes a lesson. New comments of an authorized reviewer, or a failed build on a commit made by Exodia, start one round of work on the same branch.
-4. **Publish what is finished.** A commit whose push or pull request failed earlier is published now. No model is called.
-5. **Decide whether to take new work.** New tickets wait when any of these holds:
+3. **Check the servers.** The tools of the Atlassian server are compared with what this run can need. If nobody is signed in or a tool is missing, the cycle ends here, before it touches a ticket. See [sign-in problems](OPERATIONS.md#sign-in-and-permission-problems).
+4. **Follow up.** For each pull request Exodia opened: read its state, comments and build. A merge becomes a lesson. New comments of an authorized reviewer, or a failed build on a commit made by Exodia, start one round of work on the same branch.
+5. **Publish what is finished.** A commit whose push or pull request failed earlier is published now. No model is called.
+6. **Decide whether to take new work.** New tickets wait when any of these holds:
 
    | Reason code | Meaning |
    | --- | --- |
+   | `pull_requests_not_opened` | finished work has no pull request yet, because the server refuses it or is down |
    | `pull_requests_unreadable` | the state of a pull request could not be read |
    | `review_queue_not_clear` | a pull request still has something to do |
    | `max_open_pull_requests` | `unattended.maxOpenPullRequests` are open |
    | `budget_exhausted` | the cycle has reached its spending limit |
    | `stopping` | an orderly stop was requested |
 
-6. **Select tickets.** At most `unattended.maxTicketsPerCycle`. Tickets that are settled, wait for a person, or have just failed are dropped here, before any paid call.
-7. **Work on them**, as described below.
+7. **Select tickets.** At most `unattended.maxTicketsPerCycle`. Tickets that are settled, wait for a person, or have just failed are dropped here, before any paid call.
+8. **Work on them**, as described below.
 
 ### Retries
 
-A failed ticket is retried after 30 minutes. The wait doubles each time, up to 24 hours, and after `unattended.maxAttemptsPerTicket` attempts the ticket is left alone. An unreachable server or an exhausted budget does not count as a failure of the ticket, but such retries are limited too when they cost money.
+A failed ticket is retried after 30 minutes. The wait doubles each time, up to 24 hours, and after `unattended.maxAttemptsPerTicket` attempts the ticket is left alone. An unreachable server or an exhausted budget is not a failure of the ticket. It costs no attempt when nothing was paid, and the ticket is tried again later. When paid work is lost, the wait grows as well, and in the end a person is asked:
+
+| What went wrong after paid work | Limit |
+| --- | --- |
+| Jira, Bitbucket or git could not be used | `unattended.maxAttemptsPerTicket` attempts |
+| the agent runtime was unavailable | 5 attempts |
+| the spending limit of the cycle was reached | 3 attempts |
+
+One module decides this for the servers: `src/mcp/service-outage.js`. Finished work is not paid for again. It waits in `publications.json` until it can be published.
 
 ## One ticket
 
-1. **Prepare the worktree** (real execution). Claim it in llm-memory, check that it is clean, and check out the commit at the tip of `origin/<base>`, so that the analysis reads current code.
+1. **Prepare the worktree** (real execution). Once per run, try to read the pull requests. Then claim it in llm-memory, check that it is clean, and check out the commit at the tip of `origin/<base>`, so that the analysis reads current code. All of this happens before the first paid call.
 2. **Recall.** Related memories, the key memories of the project, and those bound to files the ticket mentions.
 3. **Analysis.** Rules in `targeting.rules` map the ticket to a repository and give a first assessment. The agent then reads the code and returns feasibility, a proposed fix and a plan. A repository it names must exist in the configuration.
 4. **Audit.** A separate agent call challenges the analysis and the plan. It can ask for a refinement, at most `agentRuntime.audit.maxRefinementIterations` times.
@@ -104,11 +113,13 @@ The other providers are listed in [CONFIGURATION.md](CONFIGURATION.md#other-prov
 
 ## MCP bridge
 
-Exodia starts `src/mcp/run-bridge.js` for each request, writes one JSON envelope to its stdin and reads one JSON answer. The bridge finds the server in a TOML registry (stdio or streamable HTTP), calls the tool, and turns the result into the shape Exodia uses. Git commands also run there.
+Exodia starts `src/mcp/run-bridge.js` for each request, writes one JSON envelope to its stdin and reads one JSON answer. The bridge finds the server in a TOML registry (stdio or streamable HTTP), calls the tool, and turns the result into the shape Exodia uses. The git commands that change the target worktree also run there.
 
-Two consequences:
+Consequences:
 
-- The bridge receives only the environment variables you list, so the agent runtime and the bridge hold different credentials.
+- The bridge receives only the environment variables you list, so the agent runtime and the bridge hold different credentials. The Atlassian credentials are taken out of Exodia's own environment at the start, and git does not get them from the bridge.
+- For Atlassian the bridge knows eleven tools and calls no other. `src/mcp/servers/atlassian-contract.js` lists them with their arguments and says where each name comes from: Atlassian's documentation, the reports of others, or an assumption.
+- Before a push the bridge compares the address of `origin` with the configured workspace and repository.
 - Read-only actions can be retried. Writes are never retried automatically, because a timeout does not say whether the write happened.
 
 ## Memory

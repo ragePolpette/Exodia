@@ -12,7 +12,7 @@ On 22 December 2026 Exodia worked through the same three tickets with a live mod
 | Agent | Claude Code CLI 2.1.355, `claude -p` |
 | Exodia | the real `serve`, with real git, tests and policies |
 | Memory | a real llm-memory server; full-text search only, because no key for embeddings was set |
-| Jira and Bitbucket | **sandbox MCP servers** with the tool names and arguments Exodia uses |
+| Jira and Bitbucket | **sandbox MCP servers** with the tool names and arguments Exodia used at that time. It has since moved to version 2 of the official Atlassian server; that change has been run with the scripted agent only |
 | Target | `invoice-kit`, a small JavaScript library with real bugs, from [`demo/template`](../demo/template) |
 | People | a script that writes tickets and comments, and merges |
 
@@ -120,7 +120,7 @@ A review that set out to break Exodia found about 35 problems that neither the t
 - a push without a pull request was paid for again, and then failed
 - unpushed commits of a person in the worktree could be lost
 
-Two of the 35 are fixed only in part, and the threat model says so. The rest is fixed, with 36 new tests. 35 of these fail on the code before the fixes. The [changelog](../CHANGELOG.md) describes each change, and the [threat model](THREAT_MODEL.md) what is left.
+Two of the 35 were fixed only in part at the time. One of them, display names in Bitbucket, has been closed since. The rest is fixed, with 36 new tests. 35 of these fail on the code before the fixes. The [changelog](../CHANGELOG.md) describes each change, and the [threat model](THREAT_MODEL.md) what is left.
 
 ## What this does not show
 

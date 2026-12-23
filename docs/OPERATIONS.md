@@ -12,6 +12,7 @@ How to run Exodia day to day. All commands run in the root of this repository. T
 - [cron](#cron)
 - [What to look at](#what-to-look-at)
 - [Problems](#problems)
+- [Sign-in and permission problems](#sign-in-and-permission-problems)
 - [All commands](#all-commands)
 
 ## Before the first run
@@ -20,7 +21,7 @@ How to run Exodia day to day. All commands run in the root of this repository. T
 node src/cli.js doctor --config ./config/local/harness.local.json
 ```
 
-It checks Node.js, git, the Claude Code CLI and its sign-in, the worktree, the policies, and each MCP server. It makes no paid call. With `--probe` it makes one small one, to prove that the model answers. The exit code is 1 when a check fails.
+It checks Node.js, git, the Claude Code CLI and its sign-in, the worktree, the policies, and each MCP server. It also compares the Jira and Bitbucket tools your account sees with the ones Exodia calls. It makes no paid call. With `--probe` it makes one small one, to prove that the model answers. The exit code is 1 when a check fails.
 
 ## One cycle
 
@@ -113,7 +114,7 @@ After a kill, a crash or a power cut, the next run in real mode tidies up by its
 2. Agent processes left running are ended.
 3. The claim on the worktree is released.
 4. Half-done changes are moved to `git stash`, under the message `exodia: interrupted work on …`. This is done only if Exodia had recorded that it was working there.
-5. Commits that were not yet published are pushed and get their pull request, without paying for the work again.
+5. Commits that were not yet published are pushed and get their pull request, without paying for the work again. See [below](#finished-work-without-a-pull-request).
 
 After a crash, unlike after an orderly stop, `serve` waits for the normal interval, so that a cycle that crashes does not repeat without a break.
 
@@ -143,7 +144,7 @@ Register-ScheduledTask -TaskName "Exodia cycle" -Action $action -Trigger $trigge
 
 - The working directory matters: the bridge is found from there.
 - Run the task as the user who signed in to Claude Code.
-- Variables listed in `mcpBridge.envPassthrough` must be set for that user. A scheduled task does not see those of your open terminal.
+- Variables listed in `mcpBridge.envPassthrough`, such as `ATLASSIAN_EMAIL` and `ATLASSIAN_API_TOKEN`, must be set for that user. A scheduled task does not see those of your open terminal.
 - When Task Scheduler ends a task it kills it. The next cycle [recovers](#recovery).
 
 To stop for a while, disable the task, or create the `paused` file.
@@ -172,15 +173,40 @@ cron has a short `PATH`: `claude`, `git` and `npm` must be on it.
 
 | Symptom | Likely reason |
 | --- | --- |
-| No new tickets are taken | look at the reason code of the cycle: often `max_open_pull_requests`, so review and merge, or `review_queue_not_clear` |
+| No new tickets are taken | look at the reason code of the cycle: often `max_open_pull_requests`, so review and merge, or `review_queue_not_clear`; [the others](ARCHITECTURE.md#one-cycle) |
+| The cycle failed with a code that starts with `MCP_` | see [below](#sign-in-and-permission-problems) |
 | `skipped`, `run_lock_held` | another run is active; a lock left by a dead process is recovered automatically |
 | A ticket is never picked up | it is settled, waits for a person, or has used its attempts. Answering a question of Exodia reopens it; editing the ticket does not. See [below](#work-on-a-ticket-again) |
-| Review comments are ignored | the author is not in `followUp.allowedReviewers`, written as Bitbucket shows the name |
-| Comments are handled but not answered | `reply_to_pull_request_comment` is not enabled in llm-bitbucket-mcp |
+| Review comments are ignored | the account id of the author is not in `followUp.allowedReviewers`. Names do not count |
+| Comments are handled but not answered | the server does not offer `addBitbucketRepoPullRequestComment`, or refuses it; `doctor` says which |
+| "the state of the builds is unknown" | the pipeline tools are missing or refused, or the answer has a form Exodia does not know |
+| A failed build starts no work | it is not a Bitbucket Pipeline, or somebody else made the commit. Ask for the fix in a comment |
+| The push is refused before it starts | `origin` does not lead to `workspaceId`/`repoId`, or its host is not in `allowedRemoteHosts` |
 | `blocked`, changed paths outside allowlist | the change needs a folder that `allowedPathPrefixesByRepo` does not contain |
 | Tests pass by hand but fail in Exodia | they need a variable that is not passed on: `verification.envPassthrough` |
 | The worktree is not clean | somebody worked in it. Commit or stash; Exodia does not touch changes that are not its own |
 | `memory.degraded` | llm-memory was unreachable; the run went on without it |
+
+### Sign-in and permission problems
+
+Exodia checks the Atlassian server at the start of every run, and tries to read the pull requests before the first paid call. If that fails, the cycle ends with a code, no ticket is touched, and the next cycle tries again.
+
+| Code | Meaning | What to do |
+| --- | --- | --- |
+| `MCP_SIGN_IN_REQUIRED` | the email address or the token is missing, wrong or expired, or the browser sign-in has ended | set a new token in the dashboard and restart Exodia; or sign in once more in a terminal, with the command in the message |
+| `MCP_PERMISSION_DENIED` | signed in, but the account may not use a tool | the message names the permission group and the scope. The scopes of a token cannot be added later: create a new one |
+| `MCP_SERVER_UNAVAILABLE` | the server does not answer | wait |
+| `MCP_CONTRACT_MISMATCH` | the server lacks a tool Exodia needs, or a tool has other arguments | run `doctor`. If the address in the registry is right, Atlassian has changed something and Exodia needs an update |
+
+Whether the account may *write* shows only when it writes. Try one ticket under supervision first.
+
+If the server fails in the middle of a ticket, the ticket becomes `deferred_unavailable` and is tried again later. Nothing is counted against it unless paid work was lost. After `unattended.maxAttemptsPerTicket` such losses it goes to a person.
+
+### Finished work without a pull request
+
+The commit is made, but the push or the pull request fails. Exodia keeps the work and tries again in every cycle, without a model call. Meanwhile the cycle has the reason code `pull_requests_not_opened` and takes no new ticket. After `unattended.maxAttemptsPerTicket` attempts, or at once when git refuses the commit, the ticket goes to a person, with the name of the branch in its `reason`.
+
+You can also open the pull request yourself: the next cycle takes it over. After `run` or `execute` the work is kept too. The next `cycle` publishes it, or the next `run` that finds the same ticket.
 
 ### Work on a ticket again
 

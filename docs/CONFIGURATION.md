@@ -6,6 +6,8 @@ One JSON file holds the whole configuration. Pass it with `--config`; without it
 - [A complete example](#a-complete-example)
 - [Real execution](#real-execution)
 - [MCP servers](#mcp-servers)
+- [Jira and Bitbucket](#jira-and-bitbucket)
+- [Credentials](#credentials)
 - [Instructions for the agent: EXODIA.md](#instructions-for-the-agent-exodiamd)
 - [Reference](#reference)
 - [Other providers](#other-providers)
@@ -25,7 +27,7 @@ A configuration never contains a password or a token. It contains names of envir
 
 ## A complete example
 
-For Claude Code, llm-memory, Jira and one Bitbucket repository. Copy it to `config/local/harness.local.json` and change `shop`, `SHOP`, the site, the reviewer and the two kinds of paths. It starts in dry-run.
+For Claude Code, llm-memory, Jira and one Bitbucket repository. Copy it to `config/local/harness.local.json` and change `shop`, `SHOP`, the site, the workspace, the account id of the reviewer and `/path/to/worktree`. It starts in dry-run.
 
 ```json
 {
@@ -45,7 +47,7 @@ For Claude Code, llm-memory, Jira and one Bitbucket repository. Copy it to `conf
     "jira": {
       "kind": "mcp",
       "mcp": {
-        "server": "atlassian-rovo-mcp",
+        "server": "atlassian",
         "cloudId": "your-site.atlassian.net",
         "jql": "project = SHOP AND labels = exodia AND statusCategory != Done ORDER BY priority DESC"
       }
@@ -57,8 +59,9 @@ For Claude Code, llm-memory, Jira and one Bitbucket repository. Copy it to `conf
     "bitbucket": {
       "kind": "mcp",
       "mcp": {
-        "server": "llm-bitbucket-mcp",
-        "repository": "shop",
+        "server": "atlassian",
+        "workspaceId": "your-workspace",
+        "repoId": "shop",
         "workspaceRoot": "/path/to/worktree"
       }
     }
@@ -67,8 +70,8 @@ For Claude Code, llm-memory, Jira and one Bitbucket repository. Copy it to `conf
     "mode": "external",
     "command": "node",
     "args": ["./src/mcp/run-bridge.js", "--registry", "./config/codex.mcp.reference.toml"],
-    "timeoutMs": 60000,
-    "envPassthrough": []
+    "timeoutMs": 90000,
+    "envPassthrough": ["ATLASSIAN_EMAIL", "ATLASSIAN_API_TOKEN"]
   },
   "targeting": {
     "rules": [
@@ -95,7 +98,7 @@ For Claude Code, llm-memory, Jira and one Bitbucket repository. Copy it to `conf
     "preflightCommands": [{ "label": "unit tests", "command": "npm", "args": ["test"] }]
   },
   "workflow": { "humanApprovalPolicy": "skip" },
-  "followUp": { "allowedReviewers": ["Name Shown By Bitbucket"] },
+  "followUp": { "allowedReviewers": ["your-reviewer-account-id"] },
   "unattended": {
     "intervalMinutes": 15,
     "maxOpenPullRequests": 3,
@@ -127,7 +130,7 @@ Run a few cycles in dry-run and read the plans. Then change three values under `
 }
 ```
 
-Run `doctor` again. In real mode it also fails when the path allowlist, the command allowlist or the Bitbucket adapter is missing, or when the worktree is dirty. It warns when a list of people is empty, when a display name is used instead of an account, and when spending has no limit.
+Run `doctor` again. In real mode it also fails when the path allowlist, the command allowlist or the Bitbucket adapter is missing, or when the worktree is dirty. It warns when a list of people is empty or contains something that is no account id, and when spending has no limit.
 
 The option `--real-run` only turns dry-run off for one command. It does not replace the other two settings. `--dry-run` always wins over the file.
 
@@ -137,24 +140,76 @@ Exodia finds the servers in a TOML registry. [`config/codex.mcp.reference.toml`]
 
 | Adapter | Server | Address in the reference registry |
 | --- | --- | --- |
-| `jira` | Atlassian's MCP server, through `mcp-remote` | `https://mcp.atlassian.com/v2/mcp` |
-| `bitbucket` | [llm-bitbucket-mcp](https://github.com/ragePolpette/llm-bitbucket-mcp) | `http://127.0.0.1:8783/mcp` |
+| `jira` and `bitbucket` | Atlassian's own MCP server, version 2 | `https://mcp.atlassian.com/v2/mcp?tools=all` |
 | `llmMemory` | [llm-memory](https://github.com/ragePolpette/llm-memory) | `http://127.0.0.1:8767/mcp` |
 | `llmSqlDb`, optional | [llm-sql-db-mcp](https://github.com/ragePolpette/llm-sql-db-mcp) | `http://127.0.0.1:8784/mcp` |
 
-`doctor` connects to each configured server and names the tools it does not find.
-
-**Jira.** The proxy opens a browser for the sign-in the first time. Run its command from the registry once by hand before the first unattended start. Exodia calls `searchJiraIssuesUsingJql`, `getJiraIssue` and `addCommentToJiraIssue`. These calls have been tested only with sandbox servers, and Atlassian can rename its tools: if `doctor` reports one as missing, that part does not work with your server.
-
-**Bitbucket.** `repository` is the name of the repository, and `repositoryId` the id configured in llm-bitbucket-mcp when the two differ. To answer review comments, the server needs a tool that is off by default. Naming the write tools replaces its default list, which is a good occasion to leave out merging:
-
-```sh
-export MCP_BB_ENABLED_WRITE_TOOLS=create_pull_request,reply_to_pull_request_comment
-```
+`doctor` connects to each configured server and names the tools it does not find. It calls none of them.
 
 **llm-memory.** The project named in `projectId` is created at the first use. Unless you configure it otherwise, llm-memory sends the text of memories to an embeddings provider when a key is present. `MEMORY_EMBEDDING=off` keeps everything local and uses full-text search only.
 
-**Servers with a token.** Uncomment `bearer_token_env_var` in the registry, and list the same variable in `mcpBridge.envPassthrough`. The bridge does not see it otherwise, and `doctor` says so.
+**llm-memory or llm-sql-db-mcp with a token.** Uncomment `bearer_token_env_var` in the registry, and list the same variable in `mcpBridge.envPassthrough`. The bridge does not see it otherwise, and `doctor` says so.
+
+## Jira and Bitbucket
+
+**Exodia has never run against the real Atlassian service.** It was tested with a stand-in server. The names of the tools come from Atlassian's documentation. Some argument names and the form of the Bitbucket answers are assumptions, because Atlassian does not publish them. If one is wrong, Exodia stops with a reason: `doctor` and the start of every run compare the tools the server lists with what Exodia sends, and an answer in an unknown form is an error, never an empty list. Run `doctor` before anything else.
+
+Both adapters use one entry of the registry, `atlassian`. Exodia can call eleven tools of that server and no others. Merging, approving, declining, deleting and starting pipelines are not among them.
+
+### Which repository
+
+`workspaceId` and `repoId` are the two parts of `bitbucket.org/<workspaceId>/<repoId>`. The address `origin` pushes to must end with the same two parts and be on `bitbucket.org`. Otherwise Exodia does not push. If your remote has another host name, such as an alias in `~/.ssh/config`, list it in `adapters.bitbucket.mcp.allowedRemoteHosts`. The value `"local"` allows a folder of the same machine; the demo uses it.
+
+Git signs in to Bitbucket by itself, with the SSH key or the credential helper of your user. The token below is only for the MCP server; git never receives it.
+
+### Sign-in with an API token
+
+This is the way to go for unattended use.
+
+1. An administrator of your Atlassian organization allows sign-in with API tokens for the MCP server.
+2. The Bitbucket workspace is linked to that organization, and the administrator enables the permission groups `read_jira`, `search_jira`, `write_jira`, `read_bitbucket` and `write_bitbucket`.
+3. You create an API token with the scopes `read:jira`, `search:jira`, `write:jira`, `read:bitbucket` and `write:bitbucket`, each followed by `:agent-interface`.
+4. You give the email address of the account and the token to Exodia, as described under [Credentials](#credentials).
+
+Use an account of its own for Exodia if you can. Its rights are the most Exodia can do in Jira and Bitbucket.
+
+The key of a service account works too. In your copy of the registry, replace the two `basic_…` lines with `bearer_token_env_var = "ATLASSIAN_SERVICE_ACCOUNT_KEY"`, and name that variable in `envPassthrough`.
+
+If `doctor` finds the Jira tools but not the Bitbucket ones, check the link and the permission groups first. The documentation says that a token is enough for Bitbucket. One user has reported that it was not; then try the browser.
+
+### Sign-in with the browser
+
+For the command line, without the dashboard. The registry has a commented entry that starts `mcp-remote`. Use it in place of the other one, and sign in once by hand with the command shown there.
+
+- `mcp-remote` stores the sign-in in `~/.mcp-auth` and renews it. **Every program that runs as your user can read that folder: the agent, and the tests it has written.** Whoever reads it can act in Jira and Bitbucket with your account. A token leaves no such file.
+- Exodia never opens a browser. It starts only `mcp-remote` 0.19.0 or newer, with the version written out, and refuses any other program that leads to Atlassian.
+- An expired sign-in is reported as `MCP_SIGN_IN_REQUIRED`. See [Operations](OPERATIONS.md#sign-in-and-permission-problems).
+
+### Reviews and builds
+
+- Answers to a review comment go into its thread.
+- Exodia reads Bitbucket Pipelines, and only for the current commit. When they cannot be read, the review goes on, and the ticket says that the state of the builds is unknown.
+- The server has no tool for the results of another CI, such as Jenkins. They are reported as unknown and start no work. A review comment can ask for the fix.
+
+### Coming from an older configuration
+
+Exodia refuses to start with the settings of the servers it used before, and names what to change:
+
+- set `server` to `atlassian` in both adapters, and name the site in `adapters.jira.mcp.cloudId`
+- replace `repository`, `repositoryId` and `project` of the Bitbucket adapter with `workspaceId` and `repoId`
+- move the entries of `mcpBridge.allowedActionsByServer` to one list named `atlassian`
+- replace names of people with account ids, in `followUp.allowedReviewers` and `interaction.allowedResponders`
+
+## Credentials
+
+A credential takes this way:
+
+1. **The dashboard** has an option for the email address and one for the token. Put the token into its vault and give the option a reference that starts with `vault://`: then only the reference is saved. When the dashboard starts Exodia it puts the values into the variables `ATLASSIAN_EMAIL` and `ATLASSIAN_API_TOKEN`. Exodia never resolves such a reference itself. If one arrives unresolved, the sign-in fails and the message says so.
+2. **Without the dashboard**, set the two variables in the environment of the process that starts Exodia, from a secret manager or your shell. A scheduled task needs them too.
+3. **Exodia** takes them out of its own environment at the start of every command. The agent, your tests, git and its hooks, and the other MCP servers do not inherit them. The agent, the tests and git do not get the other keys of Exodia either.
+4. **The bridge** receives the variables listed in `mcpBridge.envPassthrough`. Both names must be there. The registry says which header they go into.
+
+If your registry names other variables for the Atlassian server, Exodia treats those in the same way. The values are removed from logs, reports and error messages, also when a server repeats them. What this does not stop is described in the [threat model](THREAT_MODEL.md#5-agent-written-code-run-by-npm-test).
 
 ## Instructions for the agent: EXODIA.md
 
@@ -240,17 +295,17 @@ The scan was written for this repository, so its defaults expect Exodia's own ex
 | `targeting.rules` | placeholders | which project keys and words belong to which repository |
 | `workflow.humanApprovalPolicy` | `skip` | `always`, or `on_low_confidence`, asks a person before any code is written |
 | `interaction.enabled` | `false` | ask questions in the ticket or in Slack |
-| `interaction.allowedResponders` | `[]` | who may answer and approve; empty means nobody |
+| `interaction.allowedResponders` | `[]` | who may answer and approve: account ids or email addresses, in Slack user ids; empty means nobody |
 | `interaction.destinations` | `["ticket"]` | `ticket`, `slack` or both |
 | `interaction.maxQuestionsPerTicket` | `1` | |
 | `interaction.transports.slack` | off | `server`, `postAction`, `collectRepliesAction` and `channel` of your Slack MCP server |
 | `followUp.enabled` | `true` | answer review comments and failed builds |
-| `followUp.allowedReviewers` | `interaction.allowedResponders` | whose comments start work |
+| `followUp.allowedReviewers` | `interaction.allowedResponders` | whose comments start work: Atlassian account ids or uuids |
 | `followUp.maxRoundsPerPullRequest` | `3` | 1 to 20, then a person is asked |
 
-People are matched by account id or email address, without regard to case. A display name counts only when the source sends neither, which is the case for llm-bitbucket-mcp today. The [threat model](THREAT_MODEL.md#2-somebody-who-comments) explains what that means.
+People are named by account id, without regard to case. A display name authorizes nobody in Jira or Bitbucket, because anybody can change theirs. In a Jira ticket the email address counts too, but Jira often hides it. For reviews only the account id or the uuid counts. `doctor` warns about entries of another kind. You see an account id in the address of the person's Jira profile.
 
-An approval needs a command at the start of a comment: `/exodia approve` or `/exodia reject`. The bare words `approve` and `reject` also work as the first word; `ok` and `yes` do not. A clarification can start with `/exodia answer`.
+An approval needs a command at the start of a comment: `/exodia approve` or `/exodia reject`. The bare words `approve` and `reject` also work as the first word; `ok` and `yes` do not. The command may be in bold or marked as code, and one mention may come before it. A quoted command does not count. A clarification can start with `/exodia answer`.
 
 ### Unattended operation
 
@@ -269,7 +324,12 @@ An approval needs a command at the start of a comment: `/exodia approve` or `/ex
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `adapters.<name>.kind` | `mock` | `mcp` uses the real server; `<name>` is `jira`, `llmMemory`, `llmSqlDb` or `bitbucket` |
+| `adapters.<name>.mcp.server` | from the example | name of the server in the registry; `atlassian` for `jira` and `bitbucket` |
+| `adapters.jira.mcp.cloudId` | none, required | the site, for example `your-site.atlassian.net` |
 | `adapters.jira.mcp.jql`, `filterId`, `maxResults` | none, none, `50` | which tickets are read |
+| `adapters.bitbucket.mcp.workspaceId`, `repoId` | none, required | the repository; compared with `origin` before every push |
+| `adapters.bitbucket.mcp.workspaceRoot` | none | the clone Exodia works in, absolute |
+| `adapters.bitbucket.mcp.allowedRemoteHosts` | `[]` | hosts of `origin` other than `bitbucket.org`; `"local"` for a folder |
 | `adapters.llmMemory.mcp.recall` | on, `limit` 6, `budgetChars` 6000 | how much is recalled per ticket |
 | `adapters.llmMemory.mcp.claims` | on, `ttlMinutes` 120 | claim on the worktree |
 | `adapters.llmMemory.mcp.fallbackToMockOnError` | `true` | continue when the memory is unavailable |

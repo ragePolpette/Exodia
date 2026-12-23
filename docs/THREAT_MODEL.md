@@ -9,7 +9,7 @@ Each control names an automated test in `tests/`. A test proves that the control
 | Attacker | Goal | What stops it | What is left |
 | --- | --- | --- | --- |
 | [Author of a ticket](#1-the-author-of-a-ticket) | make the agent change or leak something | untrusted-data markers, path allowlist, gates, human review | a harmful change inside an allowed path must be caught by the reviewer |
-| [A commenter on the pull request](#2-somebody-who-comments) | give Exodia work or approve it | named people only | names can be imitated while Bitbucket account ids are missing |
+| [A commenter on the pull request](#2-somebody-who-comments) | give Exodia work or approve it | named accounts only | a stolen account of a reviewer |
 | [The agent itself](#3-the-agent) | publish or do more than asked | restricted tools, git done by Exodia | allowlisted commands run code it wrote |
 | [The target repository](#4-the-target-repository) | take over Exodia through files it contains | its settings, hooks and executables are not used | its tests run with your rights |
 | [Code written by the agent, run by the tests](#5-agent-written-code-run-by-npm-test) | read files, use the network | reduced environment, limits on time and output | **no sandbox: this is the largest remaining risk** |
@@ -48,14 +48,18 @@ Comments can approve work, answer questions and ask for changes.
 | Pull request comments count only from `followUp.allowedReviewers`; an empty list means nobody | [`unattended-units`](../tests/unattended-units.test.js): "reviewers default to the allowed responders, and nobody means nobody" |
 | Answers and approvals count only from `interaction.allowedResponders` | [`interaction-flow`](../tests/interaction-flow.test.js): "responses from authors outside allowedResponders are ignored", "an empty allowedResponders list accepts nobody" |
 | An approval needs an explicit command at the start of the comment | [`interaction-contracts`](../tests/interaction-contracts.test.js): "approval decisions require an anchored explicit command" |
-| A display name counts only when the source sends no account id and no email | [`interaction-contracts`](../tests/interaction-contracts.test.js): "responder authorization matches account id or email, and a display name only when nothing better is known" |
+| People are recognized by account id, never by the name they show. In Jira the email address counts too | [`interaction-contracts`](../tests/interaction-contracts.test.js): "responder authorization matches ids, a display name only outside tickets when nothing better is known, and denies by default" |
+| Exodia's own comments are never taken for an answer | [`interaction-ticket`](../tests/interaction-ticket.test.js): "Exodia's own comments are never the answer, not even one that lost its marker" |
+| `doctor` warns about names in the lists of people | [`doctor`](../tests/doctor.test.js): "the doctor warns about reviewers and approvers that are given by name" |
 | An answer cannot move the ticket to a repository that is not configured | [`policy-bypass`](../tests/policy-bypass.test.js): "a clarification cannot redirect the ticket to an unconfigured repository" |
 | A broken build on somebody else's commit starts no paid work | [`git-guards`](../tests/git-guards.test.js): "a failed build on a commit of somebody else starts no paid work" |
 
 **What is left**
 
-- The Bitbucket MCP server returns display names and no account ids. Whoever can comment on the pull request and takes a reviewer's name is treated as that reviewer. The gates still apply to what they ask for. `doctor` warns about this ([test](../tests/doctor.test.js): "the doctor warns when anybody could take the name of a reviewer or approver").
-- An authorized reviewer whose account is stolen has the rights of a reviewer.
+- An authorized reviewer whose account is stolen has the rights of a reviewer. The gates still apply to what they ask for.
+- That the real Bitbucket server sends the account id of each author is an assumption. If it does not, no comment is accepted: Exodia does less, not more.
+- In Slack, a display name counts when the server sends no user id. Name people by user id there, and use a Slack server that sends it.
+- An earlier version compared the names people show in Bitbucket, which anybody can change. That is closed.
 
 ## 3. The agent
 
@@ -69,6 +73,7 @@ A model can be wrong, over-eager, or steered by what it reads. Exodia does not r
 | Its tools cannot read `.env`, `.npmrc`, `.git/config` or `*.pem`, nor edit those, `.git/` or `EXODIA.md` | [`unattended-units`](../tests/unattended-units.test.js): "the agent may neither read keys nor change git's own files" |
 | Commits it makes are not published | [`git-guards`](../tests/git-guards.test.js): "commits made during the work are never published", "a follow-up round does not publish them either" |
 | Exodia runs the configured checks itself, on the files as they will be committed | [`git-guards`](../tests/git-guards.test.js): "the checks see the files as the tests left them" |
+| It cannot merge, approve, decline or delete anything in Bitbucket, whatever the server offers | [`atlassian-bridge`](../tests/atlassian-bridge.test.js): "tools that merge, approve, decline, commit, delete or start pipelines cannot be called" |
 | It cannot grant itself more paid rounds | [`git-guards`](../tests/git-guards.test.js): "the model cannot raise the number of paid rounds" |
 | The size of a change is limited | [`execution-lifecycle`](../tests/execution-lifecycle.test.js): "the diff gate blocks oversized changes and reports the diff stat" |
 
@@ -114,6 +119,8 @@ An allowlist entry such as `npm test` looks harmless. It is permission to run co
 | Control | Test |
 | --- | --- |
 | The tests Exodia runs get a short list of environment variables, without Exodia's keys | [`git-guards`](../tests/git-guards.test.js): "tests and git hooks of the target do not get the keys of Exodia" |
+| The Atlassian credentials reach only the bridge: not the agent, the tests, git, its hooks or other servers | [`bridge-credentials`](../tests/bridge-credentials.test.js): "serve works with the two variables, and nothing but the bridge sees their values", "variables with other names, taken from the registry, are kept from everybody else too" |
+| A server that repeats the credentials does not bring them into logs or reports | [`bridge-credentials`](../tests/bridge-credentials.test.js): "a refusal that repeats the credentials is reported without them" |
 | The agent does not get the API key unless you choose `auth: "api-key"` | [`claude-code-agent-runtime`](../tests/claude-code-agent-runtime.test.js): "the API key is forwarded only when auth is api-key" |
 | Files the tests create outside the allowlist are not committed | [`git-guards`](../tests/git-guards.test.js): "what the tests write or stage is not committed, and does not stop the next ticket" |
 | Commands are stopped after a time limit | [`execution-lifecycle`](../tests/execution-lifecycle.test.js): "preflight commands are killed after their timeout" |
@@ -124,8 +131,9 @@ An allowlist entry such as `npm test` looks harmless. It is permission to run co
 There is no sandbox. Such code can:
 
 - read any file your user can read, including SSH keys and the sign-in of the Claude Code CLI
+- read the Atlassian sign-in in `~/.mcp-auth`, if you signed in with the browser, and act in Jira and Bitbucket with your account. A token from the vault leaves no such file
 - use the network, and so send those files away
-- on Linux, read the initial environment of other processes of the same user through `/proc`, including Exodia's admin key and any service key it was started with
+- on Linux, read the initial environment of other processes of the same user through `/proc`, including Exodia's admin key and the Atlassian token it was started with. Removing a variable, as Exodia does, does not change what `/proc` shows
 - change files outside the worktree
 
 If tickets can be written by people you do not trust with a shell on your machine, take at least one of these measures:
@@ -154,7 +162,10 @@ If tickets can be written by people you do not trust with a shell on your machin
 | Two runs at once | lock file, and a claim on the worktree in llm-memory | [`run-lock`](../tests/run-lock.test.js): "a live or freshly unreadable lock stays where it is" |
 | A kill or a power cut | recovery at the next start | [`serve-process`](../tests/serve-process.test.js): "after a hard kill the next start recovers the lock, the claim and the worktree" |
 | Your own work is in the worktree | changes Exodia did not mark as its own are left alone; unpushed commits are kept | [`interrupted-run`](../tests/interrupted-run.test.js): "changes in a worktree without Exodia's marker are never touched"; [`git-guards`](../tests/git-guards.test.js): "commits of a person in the worktree are kept" |
-| A write is repeated after a timeout | only reads are retried | [`mcp-client-policy`](../tests/mcp-client-policy.test.js): "external MCP client retries read-only actions only" |
+| A write is repeated after a timeout | only reads are retried; a pull request without an answer is looked up first | [`mcp-client-policy`](../tests/mcp-client-policy.test.js): "external MCP client retries read-only actions only"; [`atlassian-cycle`](../tests/atlassian-cycle.test.js): "a pull request whose creation got no answer is looked up with a second request" |
+| The work goes to the wrong repository | the address `origin` pushes to must be the configured repository | [`atlassian-bridge`](../tests/atlassian-bridge.test.js): "an existing pull request is found on a later page, and only in the configured repository"; [`bridge-worktree-lifecycle`](../tests/bridge-worktree-lifecycle.test.js): "pushBranch refuses a remote that is not the configured repository, and a server that cannot open the pull request" |
+| A failed sign-in or a server that is down | checked before the first paid call; lost paid work is limited | [`atlassian-cycle`](../tests/atlassian-cycle.test.js): "an account without access to Bitbucket is found out before anything is paid for", "paid work that is lost with the server is not paid for in every cycle" |
+| Finished work without a pull request | kept and published later, for free | [`atlassian-cycle`](../tests/atlassian-cycle.test.js): "a pull request that could not be opened is opened later, without paying or pushing again" |
 | A ticket that costs money again and again | budget per cycle, attempts per ticket | [`unattended-limits`](../tests/unattended-limits.test.js): "a ticket that exceeds the run budget waits, lets others go first and is given up in the end" |
 | A diagnostic write reaches production | refused unless the server declares the target as non-production | [`bridge-http-transport`](../tests/bridge-http-transport.test.js): "run recording writes only to a target the server declares as non-production" |
 
@@ -167,7 +178,7 @@ If tickets can be written by people you do not trust with a shell on your machin
 ## Assumptions
 
 - The MCP servers are yours or trusted. Exodia checks the shape of their answers, not their honesty.
-- The reference registry starts the Atlassian proxy with `mcp-remote@latest`, which is not pinned. Pin a version you have checked in your own copy.
+- The browser sign-in to Atlassian runs `mcp-remote`, a program of a third party. Exodia starts it only with a fixed version. The sign-in with a token does not use it.
 - The host, your user account and the model provider are trusted.
 
 To report a vulnerability, see [SECURITY.md](../SECURITY.md).

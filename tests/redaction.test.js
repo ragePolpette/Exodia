@@ -41,6 +41,24 @@ test("the decimals of a computed number are not a phone number", () => {
   }
 });
 
+test("digits in a path, an identifier or a date are not a phone number", () => {
+  for (const text of [
+    "/var/exodia/data/runs/20261223101010/summary.json",
+    "C:\\work\\20261223101010\\summary.json",
+    "data/logs/2026-12-23/run-20261223-101010.jsonl",
+    "exodia-00000000-0000-4000-8000-000000000001",
+    "refs/exodia/backup/20261223101010-feat/WEB-123456789",
+    "src/12345678901/a.js",
+    "finished on 2026-12-23 10:10",
+    "build_1234567890"
+  ]) {
+    assert.equal(redactText(text), text);
+  }
+  for (const text of ["Tel/3331234567", "tel.3331234567", "phone=3331234567", "cell:+39-333-1234567", "333/1234567890", "(3331234567)", "IT12345678901", "P.IVA 12345678901"]) {
+    assert.match(redactText(text), /\[redacted:(?:phone|tax-id)\]/, text);
+  }
+});
+
 test("runtime diagnostics redact stdout and stderr tails before they reach artifacts", () => {
   const diagnostics = buildRuntimeDiagnostics({
     message: `failed with key ${fakeOpenAiKey}`,

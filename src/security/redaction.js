@@ -16,6 +16,7 @@ const defaultRedactionConfig = {
   taxIdToken: "[redacted:tax-id]"
 };
 
+/** Tokens and keys with a known form, the private key first. */
 export const secretPatterns = Object.freeze([
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
   /\bsk-[A-Za-z0-9_-]{16,}/g,
@@ -36,6 +37,19 @@ export function resolveRedactionConfig(config = {}) {
     ...defaultRedactionConfig,
     ...config
   };
+}
+
+const wordBeforeNumber = /(?:tel|fax|phone|mobile|cell(?:ulare)?)\W*$/i;
+
+/** Digits in a path, a file name, an identifier or a date, such as /runs/20261223-101010/ or feat/WEB-123456789. */
+function isPartOfName(match, before, after) {
+  if (/^\d{4}-\d\d-\d\d(?:\s\d\d)?$/.test(match) || /^\d{8}-\d{4}-\d{4}-\d{4}-\d{12}$/.test(match)) {
+    return true;
+  }
+  const [head] = /[^\s"'`(),;:=<>|]*$/.exec(before.slice(-200));
+  const [tail] = /^[^\s"'`(),;:=<>|]*/.exec(after.slice(0, 200));
+  const isJoined = /[\w\\/-]$/.test(head) || /^(?:[\w\\/-]|\.\w)/.test(tail);
+  return isJoined && /[a-z\\]/i.test(head + tail) && !wordBeforeNumber.test(head);
 }
 
 /** The digits of a computed number such as 0.30000000000000004: longer than any phone number. */
@@ -71,13 +85,17 @@ export function redactText(value, config = {}) {
   }
 
   if (resolved.redactPhones) {
-    redacted = redacted.replace(phonePattern, (match, offset, text) =>
-      isDecimalPart(match, text.slice(0, offset)) ? match : resolved.phoneToken
-    );
+    redacted = redacted.replace(phonePattern, (match, offset, text) => {
+      const before = text.slice(0, offset);
+      const isNumber = isDecimalPart(match, before) || isPartOfName(match, before, text.slice(offset + match.length));
+      return isNumber ? match : resolved.phoneToken;
+    });
   }
 
   if (resolved.redactTaxIds) {
-    redacted = redacted.replace(/\b(?:IT)?\d{11}\b/gi, resolved.taxIdToken);
+    redacted = redacted.replace(/\b(?:IT)?\d{11}\b/gi, (match, offset, text) =>
+      isPartOfName(match, text.slice(0, offset), text.slice(offset + match.length)) ? match : resolved.taxIdToken
+    );
   }
 
   return redacted;

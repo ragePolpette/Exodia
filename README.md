@@ -21,7 +21,7 @@ Getting a model to fix a small bug is the easy part. Letting it do so while nobo
 
 | Question | What Exodia does |
 | --- | --- |
-| The ticket text comes from anybody. What if it contains instructions for the agent? | The text is marked as untrusted data, and only changes in allowlisted paths can be published, whatever the agent was talked into. |
+| The ticket text comes from anybody. What if it contains instructions for the agent? | The text is marked as untrusted data, and Exodia publishes only changes in allowlisted paths. |
 | The agent says the tests pass. Do they? | Exodia runs the configured checks itself, on the files it is about to commit. |
 | Who watches the review comments? | The next cycle does, before any new ticket. It listens only to the reviewers you name. |
 | What if it is killed halfway, or I need the machine now? | An orderly stop cleans up. After a kill, the next start recovers the lock, the processes and the worktree. |
@@ -100,16 +100,16 @@ The main risk that remains: running `npm test` runs code the agent has just writ
 
 ## What it costs and how long it takes
 
-Measured in five live runs of the demo story: three tickets and one review round on a small sample repository.
+Measured in six live runs of the demo story: three tickets and one review round on a small sample repository.
 
-| | Four complete runs | One run that stopped |
+| | Five complete runs | One run that stopped |
 | --- | --- | --- |
 | Checks passed | 21 of 21, each | 12 of 21 |
-| Total time | 261 to 292 s | 208 s |
+| Total time | 258 to 292 s | 208 s |
 | Model calls | 17 | 14 |
 | Cost reported by the CLI | 1.16 to 1.46 USD | 1.06 USD |
 
-The run that stopped showed a defect in Exodia, which is fixed; the last two runs came after the fix. Runs on a toy repository show that the loop works. They do not predict the cost or the success rate on your code. Details, and what went wrong on the way, are in [docs/CASE_STUDY.md](docs/CASE_STUDY.md).
+The run that stopped showed a defect in Exodia, which is fixed; the last three runs came after the fix. Runs on a toy repository show that the loop works. They do not predict the cost or the success rate on your code. Details, and what went wrong on the way, are in [docs/CASE_STUDY.md](docs/CASE_STUDY.md).
 
 ## Quick start
 
@@ -153,7 +153,7 @@ When the plans look right, [switch to real execution](docs/CONFIGURATION.md#real
 
 Version 0.1.0, in active development, not published as a package.
 
-**Has been run:** the full loop with live `claude -p` and a real llm-memory on Linux; orderly stop during a live implementation; recovery after `kill -9`; control from the real dashboard. Jira and Bitbucket were sandbox MCP servers. Those runs used an older version of the server contract; the current one has been run with the scripted agent only.
+**Has been run:** the full loop with live `claude -p` and a real llm-memory on Linux; orderly stop during a live implementation; recovery after `kill -9`; control from the real dashboard. Jira and Bitbucket were sandbox MCP servers. The last of the six live runs used the current contract of the Atlassian server, the others an older one.
 
 **Has not been run yet:**
 
@@ -167,7 +167,7 @@ Version 0.1.0, in active development, not published as a package.
 
 **Known weak spots:**
 
-- Tests the agent has just written run as your user, without a sandbox.
+- Tests the agent has just written run as your user, without a sandbox. Exodia blocks and watches for a push made by such a test, but a determined program with your rights can get around that: protect the main branch on the server.
 - Only Bitbucket Pipelines are read. The builds of another CI, such as Jenkins, are reported as unknown.
 - If you sign in to Atlassian with the browser instead of a token, the sign-in is a file in your home directory. Every program you run can read it, the agent and your tests included.
 

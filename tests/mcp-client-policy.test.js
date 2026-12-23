@@ -180,7 +180,7 @@ test("external MCP client retries read-only actions only", async () => {
   });
 
   await assert.rejects(
-    client.request({ server: "atlassian_rovo_mcp", action: "searchTicketsByJql", payload: {} }),
+    client.request({ server: "atlassian", action: "searchTicketsByJql", payload: {} }),
     (error) => error.code === "MCP_BRIDGE_FAILED"
   );
   assert.equal((await readFile(counterFile, "utf8")).length, 3);

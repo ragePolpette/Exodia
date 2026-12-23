@@ -15,7 +15,12 @@ All notable changes to this project are documented in this file.
 - `summary.memory` and a `Memory:` line in the final report: recalls, items used, notes, saves, failures with their codes, and whether the memory was unavailable.
 - Settings for `adapters.llmMemory.mcp`: `projectId`, `agentId`, `autoCreateProject`, `recall`, and `claims`. `namespace` is still accepted as the old name of `projectId`.
 - The bridge registry accepts `url` entries (streamable HTTP) with an optional `bearer_token_env_var`, besides local stdio commands. Connections have a timeout and are always closed.
-- `adapters.bitbucket.mcp.repositoryId`: the repository id configured in `llm-bitbucket-mcp`, when it differs from `repository`.
+- Jira and Bitbucket both use the official Atlassian MCP server, version 2 (`https://mcp.atlassian.com/v2/mcp?tools=all`), through one registry entry, `atlassian`. Exodia calls a fixed list of eleven tools; merging, approving, declining, committing through the server, starting pipelines, and deleting are not on it. Exodia was tested against a stand-in server only, never against the real service: run `doctor` first. See "Jira and Bitbucket" in `docs/CONFIGURATION.md`.
+- `adapters.bitbucket.mcp.workspaceId` and `repoId`, sent with every Bitbucket call and compared with the push address of the worktree before a push. The address must also be on `bitbucket.org` or on a host of `adapters.bitbucket.mcp.allowedRemoteHosts`.
+- Two ways to sign in to Atlassian: an email address and an API token from `ATLASSIAN_EMAIL` and `ATLASSIAN_API_TOKEN` (`basic_user_env_var` and `basic_token_env_var` in the registry), which the dashboard can fill from its vault, or the browser through a pinned `mcp-remote`. An unattended run never opens a browser: an `mcp-remote` that is older than 0.19.0 or has no fixed version, and any other local program that leads to the Atlassian server, is refused.
+- The tools of the Atlassian server are compared with what Exodia sends, by `doctor` and at the start of every run. A missing tool or a changed argument stops the run with a reason, before any ticket is touched and before any paid call, but only if this run needs the tool and cannot do without it. Without the pipeline tools builds are unknown, without the reply tool review comments are not answered; a warning says so.
+- When the Atlassian server is unreachable or nobody is signed in, the cycle ends with a reason (`MCP_SIGN_IN_REQUIRED`, `MCP_PERMISSION_DENIED`, `MCP_SERVER_UNAVAILABLE`, `MCP_CONTRACT_MISMATCH`) and a ticket already being worked on becomes `deferred_unavailable`; the event `ticket.deferred` reports it. An attempt is counted only when paid work was lost, so that the loss is not repeated in every cycle. The access to Bitbucket is tried once before the first paid call.
+- Finished work whose push or pull request failed is kept, and the next cycles publish it without a paid call. It used to be paid for again, and then failed on a push that was not a fast-forward. While a server is the reason, new tickets wait (`pull_requests_not_opened`). After `unattended.maxAttemptsPerTicket` cycles, or at once when git refuses the commit, a person is told; a pull request opened by hand is taken over. `run` and `execute` finish the publication when they meet the ticket again.
 - `claude-code` runtime provider: Exodia starts the Claude Code CLI (`claude -p`) in the target worktree for analysis, audit, implementation, and implementation verification. The prompt goes through stdin, the answer comes from `structured_output` validated against the phase schema. The existing `claude` provider (HTTP API) is unchanged. See `config/harness.config.claude-code.example.json`.
 - Every call runs with `--restricted --strict-mcp-config --permission-prompts none --permission-mode dontAsk --no-session-persistence --disable-slash-commands`, so hooks, settings, and MCP servers committed in the target repository are not loaded. The flags are checked once per process against the installed CLI; a missing flag stops the call with an update hint instead of being dropped.
 - Tools per phase: `Read`, `Grep`, `Glob` everywhere; `Edit` and `Write` only for implementation in real execution, plus `Bash` limited to `verification.allowedCommandPrefixes` (`allowCommands: false` removes it). The CLI always lets its own list of read-only commands (such as `ls` or `git log`) run inside the worktree. An allowlisted test command executes code from the worktree, including code the agent just wrote.
@@ -25,12 +30,11 @@ All notable changes to this project are documented in this file.
 - `agentRuntime.budget.maxUsdPerRun`: when the limit is reached no new runtime call starts, and the remaining tickets end as `deferred_budget`. Deferred tickets are not stored in ticket memory and are evaluated again later; one that has cost something waits longer each time, and after three paid attempts it goes to a person. A call that times out or is interrupted is counted at its cap (`maxBudgetUsd`), because the CLI reports no cost for it.
 - `doctor` command: checks node, git, the agent runtime (version, flags, sign-in), the target worktree, the real execution policies, and that each configured MCP server (stdio or HTTP) exposes the tools Exodia calls. It makes no paid call unless `--probe` is passed; `--json` prints a machine-readable result; the exit code is 1 on failure.
 - `cycle` command: one unattended cycle, for Task Scheduler or cron. It first works on the pull requests Exodia opened, then takes on new tickets, but only when no review work is left and fewer than `unattended.maxOpenPullRequests` pull requests are open. `unattended.maxTicketsPerCycle` limits the new tickets (default 1). Tickets are chosen before any paid analysis: settled tickets, tickets waiting for a person, and tickets that have just failed cost nothing. A failing ticket is retried after 30 minutes, then after twice as long each time, at most `unattended.maxAttemptsPerTicket` times.
-- Pull request follow-up: a new comment of an authorized reviewer (`followUp.allowedReviewers`, default `interaction.allowedResponders`) or a failed build starts one round of work on the branch of the pull request, with the same gates as a new ticket and a plain push. The comments are answered with the commit. After `followUp.maxRoundsPerPullRequest` rounds, or when no change was produced, the pull request is marked `needs_human`. A merge is stored in `llm-memory` as a lesson, a decline as a note. Exodia never merges, approves, or declines. `llm-bitbucket-mcp` reports only display names, so `allowedReviewers` must contain the names Bitbucket shows until it reports account ids; `doctor` warns that anybody can take such a name. Answers need `reply_to_pull_request_comment`, which that server disables by default.
+- Pull request follow-up: a new comment of an authorized reviewer (`followUp.allowedReviewers`, default `interaction.allowedResponders`) or a failed build starts one round of work on the branch of the pull request, with the same gates as a new ticket and a plain push. The comments are answered with the commit. After `followUp.maxRoundsPerPullRequest` rounds, or when no change was produced, the pull request is marked `needs_human`. A merge is stored in `llm-memory` as a lesson, a decline as a note. Exodia never merges, approves, or declines. `allowedReviewers` takes Atlassian account ids or uuids; a display name authorizes nobody, because anybody can change theirs. Only Bitbucket Pipelines of the current commit are read: builds of an external CI are reported as unknown, never as passed.
 - `serve` command: repeats the cycle every `unattended.intervalMinutes` and offers a loopback HTTP interface (`GET /health`; with the key in `EXODIA_ADMIN_TOKEN`, `GET /admin/status`, `/admin/items`, `/admin/runs` and `POST /admin/pause`, `/admin/resume`, `/admin/cycle`, `/admin/shutdown`). Standard output carries one JSON event per line, without ticket text.
 - `/health` and `/admin/status` report `paused` as soon as a pause is asked for, also while a cycle is still running.
 - Orderly stop: `POST /admin/shutdown`, `SIGINT`, and `SIGTERM` end the running agent with every process it started, reset the ticket worktree, release the claim, the lock, and the port. A push or a pull request already being created is brought to its end. The ticket is reported as `interrupted` and taken up again later. `run`, `triage`, `execute`, and `schedule-run` handle the signals in the same way.
 - Recovery after a kill: the next run takes over the lock of a process that no longer exists, ends the agent processes it left behind, releases its claim, and moves its half-done changes to `git stash`. Changes in a worktree that Exodia did not mark as its own work are never touched.
-
 - `verification.envPassthrough`: names of environment variables the preflight commands need (see Security).
 - `adapters.bitbucket.mcp.runGitHooks`: lets the git hooks of the target worktree run on commit and push. Off by default.
 - `unattended.stateDirectory` holds a new file, `publications.json`: what Exodia committed for each ticket, written before the push.
@@ -40,10 +44,9 @@ All notable changes to this project are documented in this file.
 - Tickets read from Jira were given the repository `UNKNOWN` even when a targeting rule named one. The worktree was therefore neither claimed nor brought to the current base branch before the analysis, and the agent had to guess the name of the repository: a wrong guess blocked the ticket.
 - The agent writes in the language of the ticket also when Exodia's own instructions are in another one, and is asked for a short title.
 - Lessons name the repository and the product separately. An agent had read "fixed in product/repository" as the name of the repository.
-- A push without a pull request (the server was down, the process was killed) no longer costs the ticket: the next cycle finishes the publication without a paid call. It used to pay for the work again and fail on a push that was not a fast-forward.
 - A round on a pull request that was killed right after its push is settled by the next cycle, instead of being repeated and handed to a person.
 - A second pull request is no longer opened when the ticket was renamed in the meantime: the published branch name is remembered.
-- Attempts: outages of git, Bitbucket, or the runtime do not count against the ticket and are retried after 30 minutes, then less often. What was paid without a result is limited to three attempts for the run budget and five for outages. New conditions on a ticket give its attempts back once, not in every cycle. A preflight command that ran out of time is a failed attempt and no longer blocks the ticket for good.
+- Attempts: outages of git, Jira, Bitbucket, or the runtime do not count against the ticket while nothing was paid; it is retried after 30 minutes, then less often. What was paid without a result is limited: `unattended.maxAttemptsPerTicket` attempts when a server or git is to blame, five for the runtime, three for the run budget. New conditions on a ticket give its attempts back once, not in every cycle. A preflight command that ran out of time is a failed attempt and no longer blocks the ticket for good.
 - A follow-up round that was paid for counts for `followUp.maxRoundsPerPullRequest`, also when the run budget or an outage ended it.
 - The worktree is claimed, checked, and put on the current base branch before the first paid call. The analysis used to read the branch of the previous ticket, and a claimed or dirty worktree was found out only after the analysis was paid. A refused ticket is reported as `ticket.blocked` with the reason `worktree_claimed`, or as `ticket.failed`.
 - The worktree is reset after every ticket and round, also after a successful one: files left by a test run blocked every later ticket. It is left on the base branch without a local branch (detached).
@@ -68,20 +71,30 @@ All notable changes to this project are documented in this file.
 - With `verification.enabled: false` a candidate waiting for human approval, or rejected, still reached execution.
 - A ticket blocked because its worktree was claimed by another run is no longer remembered as blocked.
 - `npm` and `npx` preflight commands start on Windows, where they are `.cmd` files that node cannot run without a shell.
+- A tool that answers with an error is now an error for Exodia too (`MCP_TOOL_ERROR` with the code of the tool). Failed writes used to be reported as stored.
+- A SQL diagnostic that could not run is no longer replaced by the mock answer "mock sql diagnostic executed".
+- With the `claude-code` runtime, the changed files of a real implementation are read from git instead of trusting the list declared by the model, and the implementation verifier receives the real diff.
+- A runtime failure while refining an analysis leaves the ticket in review instead of aborting the whole run.
+- `withRunLock` no longer deletes a lock file owned by another run when the lock is already held.
+- A failing run now always writes a summary (text and JSON) with status, error, and audit trail.
+- JSON state files (memory, workflow, interactions) are written atomically through a temporary file and rename.
+- Repository overrides parsed from comments drop trailing punctuation.
+- Porcelain status parsing in the bridge keeps leading status columns and both sides of renames.
 
 ### Removed
 
 - The `llm-context` adapter, its bridge handler, and its settings. Tickets are mapped by the deterministic `TicketMapper` (explicit ticket fields, then `targeting.rules`), and the agents understand the code by reading the target worktree. A configuration that still contains `adapters.llmContext` loads; the key is ignored and one warning is logged.
 - The bridge shadow memory file and its two actions. The operational state of a ticket stays in the local file store. `--shadow-memory-file` is ignored.
+- Support for `llm-bitbucket-mcp` and for version 1 of the Atlassian server (`atlassian-rovo-mcp`), with `adapters.bitbucket.mcp.repository`, `repositoryId`, and `project`. A configuration that still uses them is rejected with a message that lists what to change.
 - Support for the archived `llm-db-dev-mcp` and `llm-db-prod-mcp` servers. A configuration that names them is rejected with a migration message.
 
 ### Security
 
 - Only the commit Exodia made is published. A commit that appeared during the work blocks the ticket; before the push the bridge checks again that there is one commit, on top of the known start, inside the allowed paths. The commit is pushed by its id.
 - Path policy, diff gate, and sensitive scan run again after the preflight commands, and the commit contains only allowed paths, whatever a test run staged. Renames count as a removal and an addition.
-- Preflight commands get a minimal environment instead of the one of Exodia, which holds its keys. Name what your tests need in `verification.envPassthrough`. Git does not get the keys of Exodia's services either, and does not run the hooks of the target worktree.
+- Preflight commands get a minimal environment instead of the one of Exodia, which holds its keys. Name what your tests need in `verification.envPassthrough`. Git does not get the keys of Exodia's services either, and does not run the hooks of the target worktree unless `adapters.bitbucket.mcp.runGitHooks` is on.
 - The diff gate counts the lines of files the repository declares binary, and the implementation verifier sees them.
-- An account id or email address decides who answers whenever the source sends one; a display name is compared only when there is nothing else. The bridge passes on the account ids of pull request comments if the Bitbucket server sends them. `llm-bitbucket-mcp` does not yet: until then anybody who can comment can take the name of a reviewer.
+- Reviewers of a pull request are recognized only by account id or uuid, and people who answer in a Jira ticket by account id or email address. A display name authorizes nobody there, because anybody can change theirs. In Slack the user id decides; a name is compared only when the server sends no id. `doctor` warns about entries that look like names.
 - A failed build on a commit Exodia did not make starts no work; a reviewer has to ask. The `EXODIA.md` of the target is read from the remote base branch, or from a file git ignores, never from the branch of a pull request.
 - The model may plan fewer implementation rounds than `implementation.maxVerificationLoops`, not more.
 - Branch names, commit messages, pull request titles and descriptions, and questions to people are redacted. The text of the ticket appears in the description as a quotation.
@@ -91,10 +104,12 @@ All notable changes to this project are documented in this file.
 - Review comments and build logs are untrusted input: they reach the agents only inside the delimited payload. Comments of people who are not on the list are ignored.
 - The admin interface binds to loopback only, checks the `Host` header, compares the key in constant time, and is off without a key. The key is removed from the environment Exodia hands on. On Linux, code that runs as the same user can still read it from `/proc/<pid>/environ` of the Exodia process: run untrusted repositories under a separate user or in a container.
 - Recalled memories are untrusted input: they reach the models only inside the delimited payload, never in the system prompt.
+- `ATLASSIAN_EMAIL`, `ATLASSIAN_API_TOKEN` and the variables the registry names for the Atlassian server are taken out of the environment at the start and reach only the bridge: not the agent, test commands, git and its hooks, or other MCP servers. They are removed from logs, reports, and error texts, also when a server repeats them. This does not cover the sign-in `mcp-remote` stores in the home directory, which every program of the same user can read: prefer the token for unattended use.
+- A push is refused when the push address of `origin` is not the configured workspace and repository.
 - A refused memory write is logged by its code only (for example `secret_rejected`).
 - Run recording writes only to an explicit `targetId` that `llm-sql-db-mcp` declares as non-production.
 - `mcpBridge.allowedActionsByServer` applies to both spellings of a server name (`llm-memory` and `llm_memory`); the other spelling used to bypass the allowlist.
-- Interaction answers are accepted only from authors listed in `interaction.allowedResponders` (Jira account id or email; a display name where the source sends neither). The list is empty by default, so no human answer or approval is accepted until it is configured.
+- Interaction answers are accepted only from authors listed in `interaction.allowedResponders`. The list is empty by default, so no human answer or approval is accepted until it is configured.
 - Candidate approvals require an anchored command: `/exodia approve` or `/exodia reject`, or the bare words `approve` and `reject` as the first word of the comment. Informal replies such as `ok`, `go`, `yes`, `no`, and the Italian keywords are no longer accepted.
 - Responses with a missing or unparsable timestamp, or older than the question, are rejected instead of being treated as current.
 - The accepted approver, timestamp, and source are stored in the workflow state (`approval.respondedBy`, `approval.respondedAt`, `approval.responseSource`) and listed in the final report.
@@ -109,8 +124,9 @@ All notable changes to this project are documented in this file.
 
 ### Changed
 
+- `/exodia approve`, `reject` and `answer` are also understood in bold, as code, and after one mention. Exodia's own comments are never taken as an answer, and a question whose delivery is unclear is looked up instead of being asked twice.
 - SQL diagnostics use `run_diagnostic_query` of `llm-sql-db-mcp`; databases are selected with `targets.prod.targetId` and `targets.dev.targetId`. Blockers returned by the server block the ticket.
-- Pull request actions send `repository_id` to `llm-bitbucket-mcp`, so the configured repository is used instead of the server default. The lookup of an open pull request also checks the destination branch.
+- Pull request actions always name the configured workspace and repository. The lookup of an open pull request also checks the destination branch.
 - The bridge is split into one module per server under `src/mcp/servers/`.
 - Paths mentioned in tickets are recognized for any stack; the patterns tied to one product are gone.
 - Worktree lifecycle in real execution: the Bitbucket bridge runs `git fetch`, aborts on a dirty worktree, and creates the ticket branch with `git checkout -B <branch> origin/<base>`. After each ticket `git reset --hard` and `git clean -ffd` run on the ticket worktree only; the bridge refuses to operate on the Exodia repository.
@@ -121,20 +137,8 @@ All notable changes to this project are documented in this file.
 - Preflight commands run with a timeout (`preflightTimeoutMs` or per-command `timeoutMs`, default 300000 ms) and a bounded output buffer (`preflightMaxBufferBytes`, default 10 MB).
 - `verification.allowedCommandPrefixes` defaults to `npm test`, `npm run lint`, and `node --test`. An empty allowlist now blocks real execution and any configured preflight command instead of allowing every command.
 - Direct `run`, `triage`, and `execute` commands now use the run lock file (`scheduling.lockFile`); `--ignore-lock` bypasses it.
-- MCP bridge retries apply only to read-only actions listed in `mcpBridge.retryableActions`; commits, pushes, pull requests, and comments are never retried. Bridge timeouts terminate the whole process tree on Windows.
+- MCP bridge retries apply only to read-only actions listed in `mcpBridge.retryableActions`; commits, pushes, pull requests, and comments are never retried. A bridge request that times out is ended together with the processes it started.
 - A failed or blocked ticket no longer stops the execution queue; the remaining tickets are processed and every outcome is reported. Unexpected errors in a single ticket are reported as `failed`.
-
-### Fixed
-
-- A tool that answers with an error is now an error for Exodia too (`MCP_TOOL_ERROR` with the code of the tool). Failed writes used to be reported as stored.
-- A SQL diagnostic that could not run is no longer replaced by the mock answer "mock sql diagnostic executed".
-- With the `claude-code` runtime, the changed files of a real implementation are read from git instead of trusting the list declared by the model, and the implementation verifier receives the real diff.
-- A runtime failure while refining an analysis leaves the ticket in review instead of aborting the whole run.
-- `withRunLock` no longer deletes a lock file owned by another run when the lock is already held.
-- A failing run now always writes a summary (text and JSON) with status, error, and audit trail.
-- JSON state files (memory, workflow, interactions) are written atomically through a temporary file and rename.
-- Repository overrides parsed from comments drop trailing punctuation.
-- Porcelain status parsing in the bridge keeps leading status columns and both sides of renames.
 
 ### Tooling
 

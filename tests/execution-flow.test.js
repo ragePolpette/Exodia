@@ -537,7 +537,7 @@ test("guardrail blocks real execution when allowRealPrs is false", async () => {
       jira: {
         kind: "mock",
         mock: { ticketSource: "config.mockTickets" },
-        mcp: { server: "atlassian_rovo_mcp" }
+        mcp: { server: "atlassian" }
       },
       llmMemory: {
         kind: "mock",
@@ -553,9 +553,9 @@ test("guardrail blocks real execution when allowRealPrs is false", async () => {
         kind: "mcp",
         mock: { workspaceRoot: workspace },
         mcp: {
-          server: "llm_bitbucket_mcp",
-          repository: "core-app",
-          project: "GEN",
+          server: "atlassian",
+          workspaceId: "acme",
+          repoId: "core-app",
           workspaceRoot: workspace,
           operations: {
             findOpenPullRequest: {
@@ -625,7 +625,7 @@ test("guardrail blocks MCP dry-run when trust level stays on mock", async () => 
       jira: {
         kind: "mock",
         mock: { ticketSource: "config.mockTickets" },
-        mcp: { server: "atlassian_rovo_mcp" }
+        mcp: { server: "atlassian" }
       },
       llmMemory: {
         kind: "mock",
@@ -641,9 +641,9 @@ test("guardrail blocks MCP dry-run when trust level stays on mock", async () => 
         kind: "mcp",
         mock: { workspaceRoot: workspace },
         mcp: {
-          server: "llm_bitbucket_mcp",
-          repository: "your-repository",
-          project: "YOUR_PROJECT",
+          server: "atlassian",
+          workspaceId: "your-workspace",
+          repoId: "your-repository",
           workspaceRoot: workspace
         }
       }
@@ -694,7 +694,7 @@ test("guardrail blocks execution when repository is outside the allowlist", asyn
       jira: {
         kind: "mock",
         mock: { ticketSource: "config.mockTickets" },
-        mcp: { server: "atlassian_rovo_mcp" }
+        mcp: { server: "atlassian" }
       },
       llmMemory: {
         kind: "mock",
@@ -710,9 +710,9 @@ test("guardrail blocks execution when repository is outside the allowlist", asyn
         kind: "mcp",
         mock: { workspaceRoot: workspace },
         mcp: {
-          server: "llm_bitbucket_mcp",
-          repository: "your-repository",
-          project: "YOUR_PROJECT",
+          server: "atlassian",
+          workspaceId: "your-workspace",
+          repoId: "your-repository",
           workspaceRoot: workspace
         }
       }
@@ -766,7 +766,7 @@ test("mcp execution can create branch, commit and pull request when config is co
       jira: {
         kind: "mock",
         mock: { ticketSource: "config.mockTickets" },
-        mcp: { server: "atlassian_rovo_mcp" }
+        mcp: { server: "atlassian" }
       },
       llmMemory: {
         kind: "mock",
@@ -782,9 +782,9 @@ test("mcp execution can create branch, commit and pull request when config is co
         kind: "mcp",
         mock: { workspaceRoot: repoWorkspace },
         mcp: {
-          server: "llm_bitbucket_mcp",
-          repository: "core-app",
-          project: "GEN",
+          server: "atlassian",
+          workspaceId: "acme",
+          repoId: "core-app",
           workspaceRoot: repoWorkspace,
           operations: {
             findOpenPullRequest: {
@@ -808,23 +808,23 @@ test("mcp execution can create branch, commit and pull request when config is co
       mode: "fixture",
       fixtureFile: "",
       fixtures: {
-        "llm_bitbucket_mcp.findOpenPullRequest": null,
-        "llm_bitbucket_mcp.createBranch": {
+        "atlassian.findOpenPullRequest": null,
+        "atlassian.createBranch": {
           branchName: "gen-329-real-mcp-execution",
           baseBranch: "main"
         },
-        "llm_bitbucket_mcp.checkoutBranch": {
+        "atlassian.checkoutBranch": {
           branchName: "gen-329-real-mcp-execution",
           workspaceRoot: repoWorkspace
         },
-        "llm_bitbucket_mcp.createCommit": {
+        "atlassian.createCommit": {
           commitSha: "abc123"
         },
-        "llm_bitbucket_mcp.pushBranch": {
+        "atlassian.pushBranch": {
           branchName: "gen-329-real-mcp-execution",
           pushed: true
         },
-        "llm_bitbucket_mcp.openPullRequest": {
+        "atlassian.openPullRequest": {
           title: "[GEN-329] Real MCP execution",
           link: "https://example.invalid/pr/329"
         }
@@ -880,7 +880,7 @@ test("mcp execution accepts nested pull request responses", async () => {
       jira: {
         kind: "mock",
         mock: { ticketSource: "config.mockTickets" },
-        mcp: { server: "atlassian_rovo_mcp" }
+        mcp: { server: "atlassian" }
       },
       llmMemory: {
         kind: "mock",
@@ -896,9 +896,9 @@ test("mcp execution accepts nested pull request responses", async () => {
         kind: "mcp",
         mock: { workspaceRoot: repoWorkspace },
         mcp: {
-          server: "llm_bitbucket_mcp",
-          repository: "core-app",
-          project: "GEN",
+          server: "atlassian",
+          workspaceId: "acme",
+          repoId: "core-app",
           workspaceRoot: repoWorkspace,
           operations: {
             findOpenPullRequest: {
@@ -922,23 +922,23 @@ test("mcp execution accepts nested pull request responses", async () => {
       mode: "fixture",
       fixtureFile: "",
       fixtures: {
-        "llm_bitbucket_mcp.findOpenPullRequest": null,
-        "llm_bitbucket_mcp.createBranch": {
+        "atlassian.findOpenPullRequest": null,
+        "atlassian.createBranch": {
           branchName: "fix/GEN-332-normalize-nested-pr-response",
           baseBranch: "main"
         },
-        "llm_bitbucket_mcp.checkoutBranch": {
+        "atlassian.checkoutBranch": {
           branchName: "fix/GEN-332-normalize-nested-pr-response",
           workspaceRoot: repoWorkspace
         },
-        "llm_bitbucket_mcp.createCommit": {
+        "atlassian.createCommit": {
           commitSha: "abc332"
         },
-        "llm_bitbucket_mcp.pushBranch": {
+        "atlassian.pushBranch": {
           branchName: "fix/GEN-332-normalize-nested-pr-response",
           pushed: true
         },
-        "llm_bitbucket_mcp.openPullRequest": {
+        "atlassian.openPullRequest": {
           pullRequest: {
             title: "[GEN-332] Normalize nested PR response",
             links: {
@@ -996,7 +996,7 @@ test("execution reuses an already open pull request when found in bitbucket", as
       jira: {
         kind: "mock",
         mock: { ticketSource: "config.mockTickets" },
-        mcp: { server: "atlassian_rovo_mcp" }
+        mcp: { server: "atlassian" }
       },
       llmMemory: {
         kind: "mock",
@@ -1012,9 +1012,9 @@ test("execution reuses an already open pull request when found in bitbucket", as
         kind: "mcp",
         mock: { workspaceRoot: repoWorkspace },
         mcp: {
-          server: "llm_bitbucket_mcp",
-          repository: "core-app",
-          project: "GEN",
+          server: "atlassian",
+          workspaceId: "acme",
+          repoId: "core-app",
           workspaceRoot: repoWorkspace,
           operations: {
             findOpenPullRequest: {
@@ -1038,11 +1038,11 @@ test("execution reuses an already open pull request when found in bitbucket", as
       mode: "fixture",
       fixtureFile: "",
       fixtures: {
-        "llm_bitbucket_mcp.checkoutBranch": {
+        "atlassian.checkoutBranch": {
           branchName: "main",
           workspaceRoot: repoWorkspace
         },
-        "llm_bitbucket_mcp.findOpenPullRequest": {
+        "atlassian.findOpenPullRequest": {
           pullRequest: {
             title: "[GEN-330] Existing pull request",
             link: "https://example.invalid/pr/330",
@@ -1098,7 +1098,7 @@ test("execution can ignore an already open pull request when retry mode disables
       jira: {
         kind: "mock",
         mock: { ticketSource: "config.mockTickets" },
-        mcp: { server: "atlassian_rovo_mcp" }
+        mcp: { server: "atlassian" }
       },
       llmMemory: {
         kind: "mock",
@@ -1114,9 +1114,9 @@ test("execution can ignore an already open pull request when retry mode disables
         kind: "mcp",
         mock: { workspaceRoot: repoWorkspace },
         mcp: {
-          server: "llm_bitbucket_mcp",
-          repository: "core-app",
-          project: "GEN",
+          server: "atlassian",
+          workspaceId: "acme",
+          repoId: "core-app",
           workspaceRoot: repoWorkspace
         }
       }
@@ -1135,29 +1135,29 @@ test("execution can ignore an already open pull request when retry mode disables
       mode: "fixture",
       fixtureFile: "",
       fixtures: {
-        "llm_bitbucket_mcp.findOpenPullRequest": {
+        "atlassian.findOpenPullRequest": {
           pullRequest: {
             title: "[GEN-331] Stale pull request",
             link: "https://example.invalid/pr/stale",
             sourceBranch: "feat/GEN-331-ignore-existing-pr-for-retry"
           }
         },
-        "llm_bitbucket_mcp.createBranch": {
+        "atlassian.createBranch": {
           branchName: "feat/GEN-331-ignore-existing-pr-for-retry",
           baseBranch: "main"
         },
-        "llm_bitbucket_mcp.checkoutBranch": {
+        "atlassian.checkoutBranch": {
           branchName: "feat/GEN-331-ignore-existing-pr-for-retry",
           workspaceRoot: repoWorkspace
         },
-        "llm_bitbucket_mcp.createCommit": {
+        "atlassian.createCommit": {
           commitSha: "def456"
         },
-        "llm_bitbucket_mcp.pushBranch": {
+        "atlassian.pushBranch": {
           branchName: "feat/GEN-331-ignore-existing-pr-for-retry",
           pushed: true
         },
-        "llm_bitbucket_mcp.openPullRequest": {
+        "atlassian.openPullRequest": {
           title: "[GEN-331] Retry pull request",
           link: "https://example.invalid/pr/331"
         }

@@ -1,3 +1,5 @@
+import path from "node:path";
+
 function stripComment(line) {
   let quote = "";
   for (let index = 0; index < line.length; index += 1) {
@@ -118,4 +120,11 @@ export function resolveServerDefinition(registry, serverName) {
 
   const alternative = normalized.replace(/-/g, "_");
   return registry?.[alternative] ?? null;
+}
+
+/** Same default and `--registry` argument as run-bridge.js. */
+export function resolveRegistryFile(config = {}, cwd = process.cwd()) {
+  const args = Array.isArray(config.mcpBridge?.args) ? config.mcpBridge.args : [];
+  const index = args.indexOf("--registry");
+  return path.resolve(cwd, (index >= 0 && args[index + 1]) || path.join("config", "codex.mcp.reference.toml"));
 }

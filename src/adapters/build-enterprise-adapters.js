@@ -41,7 +41,7 @@ export function buildEnterpriseAdapters({ config, mcpClient, logger }) {
         new BitbucketAdapter({
           ...config.adapters.bitbucket.mock,
           repository:
-            config.adapters.bitbucket.mock.repository ?? config.adapters.bitbucket.mcp.repository,
+            config.adapters.bitbucket.mock.repository ?? config.adapters.bitbucket.mcp.repoId,
           baseBranch: config.execution.baseBranch,
           allowMerge: config.execution.allowMerge
         }),

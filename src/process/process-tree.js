@@ -6,6 +6,9 @@ const pollIntervalMs = 50;
 const windowsLookupTimeoutMs = 15000;
 const pendingTerminations = new Set();
 
+/** Everything a call starts inherits this variable with an id of its own, which is how leftovers are found. */
+export const callVariable = "EXODIA_CALL_ID";
+
 function readProcessTable() {
   const { stdout } = spawnSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8", timeout: 5000 });
   return `${stdout ?? ""}`
@@ -41,16 +44,21 @@ function signalAll(pids, signal) {
   });
 }
 
-async function endDescendants(pids) {
-  let alive = signalAll(pids, "SIGTERM");
-  const deadline = Date.now() + forceAfterMs;
+async function waitUntilGone(pids, ms) {
+  const deadline = Date.now() + ms;
+  let alive = signalAll(pids, 0);
   while (alive.length > 0 && Date.now() < deadline) {
     await new Promise((resolve) => {
       setTimeout(resolve, pollIntervalMs);
     });
     alive = signalAll(alive, 0);
   }
-  signalAll(alive, "SIGKILL");
+  return alive;
+}
+
+/** Asks the processes to end, waits, and forces those that did not. A negative pid is a process group. */
+async function endProcesses(pids) {
+  signalAll(await waitUntilGone(signalAll(pids, "SIGTERM"), forceAfterMs), "SIGKILL");
 }
 
 function track(termination) {
@@ -78,7 +86,7 @@ export function terminateProcessTree(child, { platform = process.platform, spawn
   const descendants = child?.pid ? listDescendants(child.pid, readProcessTable()) : [];
   child?.kill();
   if (descendants.length > 0) {
-    track(endDescendants(descendants));
+    track(endProcesses(descendants));
   }
 }
 
@@ -92,15 +100,6 @@ function buildWindowsLeftoverScript(pid, startedAt) {
     "while ($queue.Count) { $next = @($all | Where-Object { $queue -contains $_.ParentProcessId -and $found -notcontains $_.ProcessId } | ForEach-Object { $_.ProcessId }); $found += $next; $queue = $next }",
     "$found | ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }"
   ].join("; ");
-}
-
-function signalGroup(pid, signal) {
-  try {
-    process.kill(-pid, signal);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -120,16 +119,8 @@ function listMarkedProcesses(marker) {
     });
 }
 
-/**
- * Ends what a finished program left running: a development server, a watcher. The program was
- * started `detached`, so on POSIX its process group is the program and what it started, except
- * for what left the group on purpose: that is found by `marker`, which works on Linux only.
- */
-export async function endProcessGroup(
-  pid,
-  startedAt,
-  { platform = process.platform, run = spawn, marker = "" } = {}
-) {
+/** Ends what can still be traced back to a program that has ended, wherever it moved in the meantime. */
+async function endLeftovers(pid, startedAt, { platform, run, marker }) {
   if (platform === "win32") {
     const killer = run(
       "powershell.exe",
@@ -140,23 +131,56 @@ export async function endProcessGroup(
       killer.on("error", resolve);
       killer.on("close", resolve);
     });
+  } else if (platform === "linux" && marker) {
+    await endProcesses(listMarkedProcesses(marker));
+  }
+}
+
+/**
+ * Ends what a finished program left running: a development server, a watcher. The program was
+ * started `detached`, so on POSIX its process group is the program and what it started, except
+ * for what left the group on purpose: that is found by `marker`, which works on Linux only.
+ */
+export async function endProcessGroup(
+  pid,
+  startedAt,
+  { platform = process.platform, run = spawn, marker = "" } = {}
+) {
+  await endLeftovers(pid, startedAt, { platform, run, marker });
+  if (platform !== "win32") {
+    await endProcesses([-pid]);
+  }
+}
+
+/**
+ * Closes a local server and everything it started. `close` asks it to end; what is still there after
+ * `graceMs` is ended. A launcher such as npx may leave the real server running behind it, also when
+ * the launcher itself ended long ago: that one is found by `startedAt` and `marker`, as above.
+ */
+export async function closeProcessTree(
+  pid,
+  close,
+  { startedAt = Date.now(), marker = "", graceMs = 1000, platform = process.platform, run = spawn } = {}
+) {
+  const isRunning = signalAll([pid], 0).length > 0;
+  if (platform === "win32") {
+    // Only while the launcher lives does taskkill know what it started.
+    if (isRunning) {
+      terminateProcessTree({ pid }, { platform, spawnProcess: run });
+      await waitForTerminations();
+    } else {
+      await endLeftovers(pid, startedAt, { platform, run, marker });
+    }
+    await close();
     return;
   }
 
-  if (platform === "linux" && marker) {
-    await endDescendants(listMarkedProcesses(marker));
-  }
-  let alive = signalGroup(pid, "SIGTERM");
-  const deadline = Date.now() + forceAfterMs;
-  while (alive && Date.now() < deadline) {
-    await new Promise((resolve) => {
-      setTimeout(resolve, pollIntervalMs);
-    });
-    alive = signalGroup(pid, 0);
-  }
-  if (alive) {
-    signalGroup(pid, "SIGKILL");
-  }
+  // Read before the launcher ends, for the same reason as above.
+  const pids = isRunning ? [pid, ...listDescendants(pid, readProcessTable())] : [];
+  const closing = close();
+  await endProcesses(await waitUntilGone(pids, graceMs));
+  await closing;
+  await endLeftovers(pid, startedAt, { platform, run, marker });
 }
 
 /** Resolves when every process ended by terminateProcessTree() is gone. */

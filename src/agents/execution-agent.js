@@ -8,8 +8,9 @@ import { VerificationService } from "../verification/verification-service.js";
 import { AgentPromptContextBuilder } from "../agent-runtime/agent-prompt-context.js";
 import { resolveVerificationLoops } from "../agent-runtime/agent-runtime-contracts.js";
 import { isDeferredStatus } from "../contracts/harness-contracts.js";
-import { createRunCancelledError, deferredStatusOf, isRunStoppedError } from "../agent-runtime/runtime-usage-ledger.js";
+import { createRunCancelledError, deferredStatusOf, isDeferredError, isRunStoppedError } from "../agent-runtime/runtime-usage-ledger.js";
 import { buildChangeNames, toPublishableTicket } from "../execution/change-names.js";
+import { describeUnpublished } from "../execution/publication-store.js";
 import { describeBridgeCode, isDefinitiveGitRefusal, isServiceOutage } from "../mcp/service-outage.js";
 import { redactText } from "../security/redaction.js";
 
@@ -738,7 +739,7 @@ export class ExecutionAgent {
   }
 
   async executeItemSafely(item, prompts, executionMode, analysisByTicket) {
-    const state = { branchName: "", startSha: "", worktreeClaim: null };
+    const state = { branchName: "", startSha: "", worktreeClaim: null, publication: null };
     try {
       return await this.executeItem(item, prompts, executionMode, analysisByTicket, state);
     } catch (error) {
@@ -747,15 +748,18 @@ export class ExecutionAgent {
         productTarget: item.decision?.product_target ?? item.ticket.productTarget ?? "unknown",
         repoTarget: item.decision?.repo_target ?? item.ticket.repoTarget ?? "UNKNOWN"
       };
-      if (isRunStoppedError(error)) {
-        return this.deferItem(scopedTicket, state, executionMode, error);
+      if (state.publication && !isDefinitiveGitRefusal(error)) {
+        return await this.leaveUnpublished(scopedTicket, state.publication, executionMode, error);
+      }
+      if (isDeferredError(error)) {
+        return await this.deferItem(scopedTicket, state, executionMode, error);
       }
 
       this.logger?.error?.("Execution item failed with an unexpected error", {
         ticketKey: scopedTicket.key,
         error: error.message
       });
-      if (state.committed && isDefinitiveGitRefusal(error)) {
+      if (state.publication) {
         await this.publications?.remove(scopedTicket.key);
       }
       const reason = `execution failed: ${redactText(error.message, this.securityConfig?.redaction)}`;
@@ -764,8 +768,8 @@ export class ExecutionAgent {
         return this.service.buildPlannedResult(scopedTicket, "failed", reason, extras);
       }
 
-      // A finished commit stays on its local branch: it is published later, or by a person.
-      const leftover = state.committed ? { ...state, startSha: "" } : state;
+      // A finished commit stays on its local branch, where a person finds it.
+      const leftover = state.publication ? { ...state, startSha: "" } : state;
       return await this.finishWithoutPullRequest(scopedTicket, leftover, executionMode, "failed", reason, extras);
     } finally {
       await this.worktreeClaims.release(state.worktreeClaim);
@@ -775,9 +779,10 @@ export class ExecutionAgent {
   async deferItem(scopedTicket, state, executionMode, error) {
     const status = deferredStatusOf(error);
     const reason = `deferred to the next run: ${error.message}`;
+    const extras = { reasonCode: error.code };
     return state.branchName
-      ? this.finishWithoutPullRequest(scopedTicket, state, executionMode, status, reason)
-      : this.service.buildPlannedResult(scopedTicket, status, reason);
+      ? this.finishWithoutPullRequest(scopedTicket, state, executionMode, status, reason, extras)
+      : this.service.buildPlannedResult(scopedTicket, status, reason, extras);
   }
 
   /** Checked before new work and before the commit; from the commit on, the work is brought to its end. */
@@ -848,7 +853,8 @@ export class ExecutionAgent {
 
       const unfinished = await this.publications?.get(scopedTicket.key);
       if (unfinished?.state === "committed" && unfinished.kind === "ticket") {
-        return this.resumePublication(unfinished);
+        state.publication = unfinished;
+        return await this.resumePublication(unfinished);
       }
     }
 
@@ -1082,7 +1088,13 @@ export class ExecutionAgent {
       ticketKey: scopedTicket.key,
       kind: "ticket",
       state: "committed",
-      ticket: { ...scopedTicket, summary: payload.pullRequestTitle.replace(/^\[[^\]]+\]\s*/, "") },
+      // Without the text of the ticket, which nobody needs any more.
+      ticket: {
+        ...scopedTicket,
+        summary: payload.pullRequestTitle.replace(/^\[[^\]]+\]\s*/, "") || scopedTicket.summary,
+        description: "",
+        humanClarifications: []
+      },
       decision,
       branchName: payload.branchName,
       startSha: payload.startSha,
@@ -1098,7 +1110,7 @@ export class ExecutionAgent {
     };
     if (executionMode === "real") {
       await this.publications?.save(publication);
-      state.committed = true;
+      state.publication = publication;
     }
     const result = await this.publish(publication, { executionMode });
     await this.resetTicketWorkspace(scopedTicket, { branchName: payload.branchName }, executionMode);
@@ -1115,25 +1127,44 @@ export class ExecutionAgent {
     }
   }
 
-  /** Pushes the commit and opens its pull request. With `resume` either may have happened already. */
+  /** The work is done and paid: the publication store keeps it until it is public (see PublicationResumer). */
+  async leaveUnpublished(scopedTicket, publication, executionMode, error) {
+    const { branchName, commitMessage, extras } = publication;
+    await this.publications?.save(publication);
+    const reason = describeUnpublished(publication, redactText(error.message, this.securityConfig?.redaction));
+    this.logger?.warn?.("Finished work could not be published yet", { ticketKey: scopedTicket.key, reason });
+    return this.finishWithoutPullRequest(
+      scopedTicket,
+      { branchName },
+      executionMode,
+      isDeferredError(error) ? deferredStatusOf(error) : "failed",
+      reason,
+      { ...extras, branchName, commitMessage, reasonCode: describeBridgeCode(error), unpublished: true }
+    );
+  }
+
+  /**
+   * Pushes the commit and opens its pull request. With `resume` either may have happened already:
+   * a pull request that a person opened for the branch in the meantime is taken over.
+   */
   async publish(publication, { executionMode = "real", resume = false } = {}) {
     const { ticket, branchName, commitSha, startSha } = publication;
-    await this.bitbucketAdapter.pushBranch?.(ticket, branchName, {
-      commitSha,
-      startSha,
-      allowedPaths: this.resolveAllowedCommitPaths(ticket),
-      resume
-    });
-
-    const existing = resume ? await this.bitbucketAdapter.findOpenPullRequest?.(ticket, branchName) : null;
-    const pullRequest =
-      existing ??
-      (await this.bitbucketAdapter.openPullRequest(ticket, branchName, { commitSha }, { description: publication.description }));
+    let pullRequest = resume ? await this.bitbucketAdapter.findOpenPullRequest?.(ticket, branchName) : null;
+    if (!pullRequest) {
+      // After the hand-over a person decides about a branch that is public: if it is gone, it stays gone.
+      if (!(publication.handedOver && publication.pushed)) {
+        await this.bitbucketAdapter.pushBranch?.(ticket, branchName, {
+          commitSha,
+          startSha,
+          allowedPaths: this.resolveAllowedCommitPaths(ticket),
+          resume
+        });
+        publication.pushed = true;
+      }
+      pullRequest = await this.bitbucketAdapter.openPullRequest(ticket, branchName, { commitSha }, { description: publication.description });
+    }
     if (executionMode === "real" && !pullRequest?.link) {
-      return this.service.buildPlannedResult(ticket, "failed", "pull request creation did not return a URL", {
-        ...publication.extras,
-        retryable: true
-      });
+      throw new Error("pull request creation did not return a URL");
     }
 
     if (executionMode === "real") {

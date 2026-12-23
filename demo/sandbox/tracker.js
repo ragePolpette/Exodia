@@ -1,4 +1,5 @@
-// The Jira tools Exodia calls, with the names, arguments and result shape of the Atlassian server.
+// The Jira tools Exodia calls, with the names, arguments and result shape of the Atlassian server
+// (version 2).
 const botName = "Exodia Bot";
 
 function textResult(data) {
@@ -13,12 +14,8 @@ function findIssue(state, key) {
   return issue;
 }
 
-function describeIssue(issue, fields = []) {
-  const { comments, ...details } = issue.fields;
-  return {
-    key: issue.key,
-    fields: { ...details, ...(fields.includes("comment") ? { comment: { comments, total: comments.length } } : {}) }
-  };
+function describeIssue({ key, fields: { comments: _comments, ...fields } }) {
+  return { key, fields };
 }
 
 export function createTrackerTools(store) {
@@ -27,19 +24,22 @@ export function createTrackerTools(store) {
       required: ["cloudId", "jql"],
       optional: ["maxResults", "responseContentFormat", "fields", "nextPageToken"],
       // The sandbox holds one project, so the query itself is not evaluated.
-      run: ({ maxResults = 50, fields }) => {
+      run: ({ maxResults = 50 }) => {
         const open = store.read("tracker").issues.filter((issue) => issue.fields.status.name !== "Done");
-        return textResult({ issues: open.slice(0, maxResults).map((issue) => describeIssue(issue, fields)), isLast: true });
+        return textResult({ issues: open.slice(0, maxResults).map((issue) => describeIssue(issue)), isLast: true });
       }
     },
-    getJiraIssue: {
+    listJiraIssueComments: {
       required: ["cloudId", "issueIdOrKey"],
-      optional: ["fields", "responseContentFormat"],
-      run: ({ issueIdOrKey, fields }) => textResult(describeIssue(findIssue(store.read("tracker"), issueIdOrKey), fields))
+      optional: ["startAt", "maxResults", "responseContentFormat"],
+      run: ({ issueIdOrKey, startAt = 0, maxResults = 50 }) => {
+        const { comments } = findIssue(store.read("tracker"), issueIdOrKey).fields;
+        return textResult({ comments: comments.slice(startAt, startAt + maxResults), startAt, maxResults, total: comments.length });
+      }
     },
-    addCommentToJiraIssue: {
+    addOrEditJiraIssueComment: {
       required: ["cloudId", "issueIdOrKey", "commentBody"],
-      optional: ["contentFormat", "responseContentFormat"],
+      optional: ["commentId", "contentFormat", "responseContentFormat"],
       run: ({ issueIdOrKey, commentBody }) =>
         textResult(
           store.update("tracker", (state) => {

@@ -1,11 +1,10 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { endProcessGroup, terminateProcessTree, waitForTerminations } from "./process-tree.js";
+import { callVariable, endProcessGroup, terminateProcessTree, waitForTerminations } from "./process-tree.js";
 
 const defaultKillGraceMs = 5000;
 const outputGraceMs = 1000;
 const killGroupTimeoutMs = 5000;
-const callVariable = "EXODIA_CALL_ID";
 const running = new Set();
 
 /**

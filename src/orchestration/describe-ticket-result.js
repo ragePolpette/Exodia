@@ -12,7 +12,8 @@ function result(phase, status, reason, extras = {}) {
   return { phase, status, reason: reason ?? "", retry: "", ...extras };
 }
 
-// "later": the runtime was not available, which says nothing about the ticket. "failed" counts.
+// "failed" counts against the ticket. The others say nothing about it: with "later" the runtime was
+// not available, with "outage" a server was not (see mcp/service-outage.js).
 function retryFor(code) {
   return isRuntimeUnavailableCode(code) ? "later" : "failed";
 }
@@ -30,15 +31,22 @@ function describeExecution(entry, dryRun) {
     // The tests ran out of time or did not start: worth another try, but it does count as one.
     return result("execution", "failed", entry.reason, { ...extras, retry: "failed" });
   }
+  if (entry.unpublished) {
+    // Paid and finished: PublicationResumer does the rest, without another attempt.
+    return result("execution", entry.status, entry.reason, extras);
+  }
   if (entry.status === "failed") {
     const code = entry.runtimeDiagnostics?.code || extras.reasonCode;
-    const retry = entry.retryable ? "later" : retryFor(code);
+    const retry = entry.retryable ? "outage" : retryFor(code);
     return result("execution", "failed", entry.reason, { ...extras, reasonCode: code, retry });
   }
   if (entry.status === "dry_run_planned" || (dryRun && entry.status === "pr_opened" && !/^https?:/.test(entry.pullRequestUrl))) {
     return result("execution", "proposal_ready", `dry run: ${entry.reason}`, { branchName: extras.branchName });
   }
-  return result("execution", entry.status, entry.reason, extras);
+  return result("execution", entry.status, entry.reason, {
+    ...extras,
+    retry: entry.status === "deferred_unavailable" ? "outage" : ""
+  });
 }
 
 function describeVerification(entry) {

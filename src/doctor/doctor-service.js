@@ -1,3 +1,4 @@
+import { createBridgeEnv } from "../security/bridge-credentials.js";
 import { fail, pass } from "./check-result.js";
 import { checkMcpServers } from "./mcp-checks.js";
 import { checkRuntime } from "./runtime-checks.js";
@@ -21,7 +22,7 @@ export async function runDoctor(
     checkRuntime(config, { probe, processEnv }),
     checkWorkspace(config),
     checkExecutionPolicies(config),
-    checkMcpServers(config, { cwd, processEnv, listTools })
+    checkMcpServers(config, { cwd, processEnv: createBridgeEnv(processEnv), listTools })
   ]);
   const checks = groups.flat();
 

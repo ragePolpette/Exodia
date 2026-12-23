@@ -12,7 +12,8 @@ import { renderDoctorReport, runDoctor } from "../src/doctor/doctor-service.js";
 import { requiredToolsByAdapter } from "../src/doctor/mcp-checks.js";
 import { checkExecutionPolicies, checkWorkspace } from "../src/doctor/workspace-checks.js";
 import { listServerTools } from "../src/mcp/list-server-tools.js";
-import { createFakeClaude, createTargetWorktree } from "./helpers/fake-claude.js";
+import { atlassianSchemas, startFakeAtlassian } from "./helpers/fake-atlassian.js";
+import { createFakeClaude, createTargetWorktree, git } from "./helpers/fake-claude.js";
 
 const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
 const fakeServer = path.join(repositoryRoot, "tests", "fixtures", "mcp", "fake-mcp-server.mjs");
@@ -78,6 +79,14 @@ test("the workspace must be a separate, clean git worktree", async () => {
   assert.equal((await checkWorkspace(config)).status, "pass");
   assert.match((await checkWorkspace(config, { repositoryRoot: workspaceRoot })).detail, /Exodia repository itself/);
 
+  const bitbucket = (mcp) => ({ kind: "mcp", mcp: { workspaceId: "acme", repoId: "web", ...mcp } });
+  await git(workspaceRoot, "remote", "add", "origin", "https://git.example.invalid/acme/web.git");
+  const withRemote = { ...real, adapters: { ...config.adapters, bitbucket: bitbucket() } };
+  assert.match((await checkWorkspace(withRemote)).detail, /git\.example\.invalid, not on bitbucket\.org/);
+  assert.equal((await checkWorkspace(withRemote)).status, "fail");
+  const allowed = { ...withRemote, adapters: { bitbucket: bitbucket({ allowedRemoteHosts: ["git.example.invalid"] }) } };
+  assert.equal((await checkWorkspace(allowed)).status, "pass");
+
   await writeFile(path.join(workspaceRoot, "dirty.txt"), "x");
   assert.equal((await checkWorkspace(config)).status, "warn");
   assert.equal((await checkWorkspace(real)).status, "fail");
@@ -106,19 +115,20 @@ test("real execution without policies fails, line by line", async () => {
   assert.equal(result.status, "failed");
 });
 
-test("the doctor warns when anybody could take the name of a reviewer or approver", () => {
+test("the doctor warns about reviewers and approvers that are given by name", () => {
   const warningsFor = (names) =>
     checkExecutionPolicies({
       execution: { enabled: true, dryRun: false },
       interaction: { enabled: true, allowedResponders: names },
       followUp: { enabled: true, allowedReviewers: names }
     })
-      .filter(({ detail }) => /holds a display name/.test(detail))
+      .filter(({ detail }) => /that are no account id/.test(detail))
       .map(({ status }) => status);
 
   assert.deepEqual(warningsFor(["jane doe"]), ["warn", "warn"]);
   assert.deepEqual(warningsFor(["lead@example.invalid", "jane doe"]), ["warn", "warn"]);
-  assert.deepEqual(warningsFor(["557058:00000000-0000-0000-0000-000000000000", "lead@example.invalid"]), []);
+  assert.deepEqual(warningsFor(["557058:00000000-0000-0000-0000-000000000000", "lead@example.invalid"]), ["warn"], "Bitbucket sends no address");
+  assert.deepEqual(warningsFor(["557058:00000000-0000-0000-0000-000000000000"]), []);
 });
 
 async function mcpConfig(registry, { envPassthrough = [], mode = "external" } = {}) {
@@ -128,21 +138,14 @@ async function mcpConfig(registry, { envPassthrough = [], mode = "external" } = 
   return loadConfig(
     await writeConfig({
       adapters: {
-        jira: { kind: "mcp", mcp: { server: "atlassian_rovo_mcp" } },
+        jira: { kind: "mcp", mcp: { server: "atlassian", cloudId: "site.example.invalid" } },
         llmMemory: { kind: "mcp", mcp: { server: "llm-memory" } },
-        bitbucket: { kind: "mcp", mcp: { server: "llm-bitbucket-mcp" } }
+        bitbucket: { kind: "mcp", mcp: { server: "atlassian", workspaceId: "acme", repoId: "web" } }
       },
       mcpBridge: { mode, command: "node", args: ["src/mcp/run-bridge.js", "--registry", registryFile], envPassthrough }
     })
   );
 }
-
-const stdioEntry = (name, tools) =>
-  [
-    `[mcp_servers.${name}]`,
-    `command = ${JSON.stringify(process.execPath).replaceAll("\\\\", "/")}`,
-    `args = ${JSON.stringify([fakeServer.replaceAll("\\", "/"), "stdio", tools.join(",")])}`
-  ].join("\n");
 
 async function startHttpServer(t, tools, bearer = "") {
   const child = spawn(process.execPath, [fakeServer, "http", tools.join(","), bearer], { stdio: ["ignore", "pipe", "inherit"] });
@@ -153,18 +156,25 @@ async function startHttpServer(t, tools, bearer = "") {
 
 test("MCP servers are checked over stdio and HTTP for the tools Exodia calls", async (t) => {
   const url = await startHttpServer(t, requiredToolsByAdapter.llmMemory, "test-bearer");
+  const { parentCommentId: _parentCommentId, ...properties } = atlassianSchemas.addBitbucketRepoPullRequestComment.properties;
+  const atlassian = await startFakeAtlassian({}, {
+    schemas: { ...atlassianSchemas, addBitbucketRepoPullRequestComment: { type: "object", properties } }
+  });
+  t.after(() => atlassian.close());
   const registry = [
-    stdioEntry("atlassian-rovo-mcp", requiredToolsByAdapter.jira),
-    `[mcp_servers.llm-memory]\nurl = "${url}"\nbearer_token_env_var = "MEMORY_TOKEN"`,
-    stdioEntry("llm-bitbucket-mcp", requiredToolsByAdapter.bitbucket.slice(0, -1))
+    `[mcp_servers.atlassian]\nurl = "${atlassian.url}"`,
+    `[mcp_servers.llm-memory]\nurl = "${url}"\nbearer_token_env_var = "MEMORY_TOKEN"`
   ].join("\n\n");
   const processEnv = { ...process.env, MEMORY_TOKEN: "test-bearer" };
 
   const result = await runDoctor(await mcpConfig(registry, { envPassthrough: ["MEMORY_TOKEN"] }), { processEnv });
   assert.equal(find(result, "mcp:jira")[0].status, "pass", renderDoctorReport(result));
   assert.equal(find(result, "mcp:llmMemory")[0].status, "pass", renderDoctorReport(result));
-  assert.match(find(result, "mcp:bitbucket")[0].detail, /does not expose: reply_to_pull_request_comment/);
-  assert.equal(result.status, "failed");
+  assert.equal(find(result, "mcp:bitbucket")[0].status, "warn", "without answers the review still goes on");
+  assert.match(find(result, "mcp:bitbucket")[0].detail, /addBitbucketRepoPullRequestComment does not take parentCommentId.*not answered/);
+  assert.equal(atlassian.state.opened, 1, "Jira and Bitbucket are checked over one connection");
+  assert.equal(atlassian.calls.length, 0, "the doctor calls no tool");
+  assert.equal(result.status, "passed", renderDoctorReport(result));
 
   const hidden = await runDoctor(await mcpConfig(registry), { processEnv });
   assert.match(find(hidden, "mcp:llmMemory")[0].detail, /MEMORY_TOKEN to mcpBridge\.envPassthrough/);
@@ -177,11 +187,11 @@ test("MCP servers are checked over stdio and HTTP for the tools Exodia calls", a
 
 test("unknown, unreachable and silent MCP servers are reported", async () => {
   const result = await runDoctor(
-    await mcpConfig('[mcp_servers.llm-memory]\nurl = "http://127.0.0.1:9/mcp"\n\n[mcp_servers.llm-bitbucket-mcp]\nenabled = true')
+    await mcpConfig('[mcp_servers.llm-memory]\nurl = "http://127.0.0.1:9/mcp"')
   );
-  assert.match(find(result, "mcp:jira")[0].detail, /not in the registry/);
+  assert.match(find(result, "mcp:jira")[0].detail, /not in the registry: copy the entry "atlassian"/);
+  assert.match(find(result, "mcp:bitbucket")[0].detail, /not in the registry/);
   assert.match(find(result, "mcp:llmMemory")[0].detail, /not reachable/);
-  assert.match(find(result, "mcp:bitbucket")[0].detail, /neither url nor command/);
 
   await assert.rejects(
     listServerTools({ command: process.execPath, args: ["-e", "setInterval(() => {}, 1000)"] }, { timeoutMs: 300 }),

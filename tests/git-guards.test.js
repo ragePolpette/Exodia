@@ -5,7 +5,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { git, phaseOutputs } from "./helpers/fake-claude.js";
-import { createUnattendedProject, reviewer, writesSum } from "./helpers/unattended-project.js";
+import { createUnattendedProject, writesSum } from "./helpers/unattended-project.js";
 
 const workflow = ".github/workflows/deploy.yml";
 const commitsWorkflow = {
@@ -200,8 +200,7 @@ test("a failed build on a commit of somebody else starts no paid work", async (t
   await git(other, "add", "-A");
   await git(other, "commit", "-qm", "wip");
   await git(other, "push", "-q");
-  const failed = { key: "ci", name: "ci", state: "FAILED", description: "", url: "u", updated_on: "2030-01-01T00:00:00Z" };
-  project.state.statuses.push({ ...failed, created_on: failed.updated_on });
+  project.state.pipelines.push({ number: 7, result: "FAILED" });
   const callsBefore = (await project.claude.calls()).length;
 
   await project.cycle();
@@ -212,7 +211,7 @@ test("a failed build on a commit of somebody else starts no paid work", async (t
   assert.equal((await project.claude.calls()).length, callsBefore);
 
   // Asked by a reviewer, Exodia works on that branch, but its instructions are those of the base.
-  project.comment(7, "Please continue from here", reviewer);
+  project.comment(7, "Please continue from here");
   await project.claude.setScenario({ phases: writesSum("Number(a) + Number(b)") });
   await project.cycle();
   const calls = (await project.claude.calls()).slice(callsBefore);

@@ -2,8 +2,15 @@ import { readFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { buildRuntimeProcessEnv } from "../agent-runtime/runtime-process-policy.js";
 import { createRunCancelledError } from "../agent-runtime/runtime-usage-ledger.js";
+import { createBridgeEnv } from "../security/bridge-credentials.js";
 import { terminateProcessTree } from "../process/process-tree.js";
 import { normalizeServerAlias } from "./server-registry.js";
+import { isServerUnavailable } from "./service-outage.js";
+
+/** Compares the tools a server lists with the ones Exodia calls. It calls none, so no policy applies. */
+export const checkToolsAction = "checkTools";
+
+const transientCodes = ["MCP_BRIDGE_TIMEOUT", "MCP_BRIDGE_FAILED", "MCP_SERVER_UNAVAILABLE"];
 
 export const defaultRetryableActions = Object.freeze([
   "searchTicketsByJql",
@@ -42,6 +49,9 @@ function createBridgeError(request, exitCode, bridgeError, output) {
   if (bridgeError?.type === "tool") {
     return createToolError(request, bridgeError);
   }
+  if (bridgeError?.type === "unavailable" && isServerUnavailable(bridgeError)) {
+    return createClientError(bridgeError.code, bridgeError.message);
+  }
 
   const error = createClientError("MCP_BRIDGE_FAILED", `MCP bridge failed (${exitCode}): ${bridgeError?.message ?? output}`);
   // What went wrong in the worktree, for example GIT_REMOTE_FAILED.
@@ -67,6 +77,9 @@ function delay(timeout) {
 
 // llm_memory and llm-memory name the same server, so an allowlist written either way applies.
 function assertActionAllowed(allowedActionsByServer, server, action) {
+  if (action === checkToolsAction) {
+    return;
+  }
   const alias = normalizeServerAlias(server);
   const allowed = Object.entries(allowedActionsByServer ?? {})
     .filter(([name]) => normalizeServerAlias(name) === alias)
@@ -149,12 +162,12 @@ class ExternalCommandMcpClient {
     this.retryableActions = new Set(Array.isArray(retryableActions) ? retryableActions : defaultRetryableActions);
     this.env = buildRuntimeProcessEnv({
       providerConfig: { envPassthrough, env },
-      processEnv
+      processEnv: createBridgeEnv(processEnv)
     });
   }
 
   isRetryable(action) {
-    return this.retryableActions.has(action);
+    return action === checkToolsAction || this.retryableActions.has(action);
   }
 
   assertAllowed(server, action) {
@@ -178,7 +191,7 @@ class ExternalCommandMcpClient {
         return await this.executeRequest(request);
       } catch (error) {
         lastError = error;
-        if (attempt >= maxRetries || !["MCP_BRIDGE_TIMEOUT", "MCP_BRIDGE_FAILED"].includes(error.code)) {
+        if (attempt >= maxRetries || !transientCodes.includes(error.code)) {
           throw error;
         }
 
@@ -237,8 +250,7 @@ class ExternalCommandMcpClient {
       child.on("close", (code) => {
         settle();
         if (code !== 0) {
-          const bridgeError = parseBridgeError(stderr);
-          reject(createBridgeError(request, code, bridgeError, stderr || stdout));
+          reject(createBridgeError(request, code, parseBridgeError(stderr), stderr || stdout));
           return;
         }
 
@@ -249,7 +261,7 @@ class ExternalCommandMcpClient {
         }
       });
 
-      child.stdin.write(JSON.stringify(request));
+      child.stdin.write(JSON.stringify({ ...request, timeoutMs: this.timeoutMs }));
       child.stdin.end();
     });
   }

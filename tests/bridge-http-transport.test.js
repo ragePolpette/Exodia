@@ -231,40 +231,6 @@ test("run recording writes only to a target the server declares as non-productio
   assert.equal(server.calls.filter((call) => call.name === "db_write").length, 1);
 });
 
-test("pull request actions use the llm-bitbucket-mcp contract", async (t) => {
-  const pullRequest = { id: 12, title: "[GEN-1] Fix", state: "OPEN", source_branch: "fix/GEN-1", destination_branch: "main", link: "https://example.invalid/pr/12" };
-  const { server, request } = await connect(t, "llm-bitbucket-mcp", {
-    find_open_pull_request: (args) => {
-      if (args.repository_id === "missing") {
-        return envelopes.jsonError("Repository not configured or disabled: missing", 400);
-      }
-      const found = args.source_branch === "fix/GEN-1";
-      return envelopes.json({ pull_request: found ? pullRequest : null, truncated: args.source_branch === "fix/GEN-3" });
-    },
-    create_pull_request: (args) => envelopes.json({ ...pullRequest, id: 13, title: args.title, source_branch: args.source_branch })
-  });
-  const payload = { repository: "core-app", project: "GEN", sourceBranch: "fix/GEN-1", targetBranch: "main" };
-
-  const found = await request("findOpenPullRequest", payload);
-  assert.equal(found.pullRequest.id, 12);
-  assert.deepEqual(server.calls[0].args, { repository_id: "core-app", source_branch: "fix/GEN-1", destination_branch: "main" });
-  assert.equal(await request("findOpenPullRequest", { ...payload, sourceBranch: "fix/GEN-2" }), null);
-  await assert.rejects(request("findOpenPullRequest", { ...payload, sourceBranch: "fix/GEN-3" }), toolError("scan_truncated", /too many open/));
-  await assert.rejects(
-    request("findOpenPullRequest", { ...payload, repositoryId: "missing" }),
-    toolError("repository_not_configured", /adapters\.bitbucket\.mcp\.repositoryId/)
-  );
-
-  const created = await request("openPullRequest", { ...payload, title: "t".repeat(300), description: "d".repeat(12000) });
-  assert.equal(created.id, 13);
-  assert.equal(created.link, pullRequest.link);
-  const { args } = server.calls.at(-1);
-  assert.deepEqual(Object.keys(args).sort(), ["description", "destination_branch", "repository_id", "source_branch", "title"]);
-  assert.equal(args.title.length, 200);
-  assert.equal(args.description.length, 10000);
-  assert.match(args.description, /description truncated by Exodia\]$/);
-});
-
 test("stdio servers keep working next to url servers", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "exodia-bridge-stdio-"));
   const registryFile = path.join(workspace, "registry.toml");

@@ -93,6 +93,7 @@ export class AgentRuntimeAdapter {
     let rawResult;
     try {
       rawResult = await this.invoke(phase, input);
+      this.usageLedger.recordAnswer(input?.ticket?.key);
     } catch (error) {
       if (this.abortSignal?.aborted) {
         // The caller resets the worktree next: nothing may still be writing to it.

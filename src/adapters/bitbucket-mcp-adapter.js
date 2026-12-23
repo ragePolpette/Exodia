@@ -42,26 +42,33 @@ function normalizePullRequestResponse(response, { fallbackTitle = "", descriptio
   };
 }
 
+/** The pull request may have been opened although no usable answer came back. */
+function hasUnclearOutcome(error) {
+  return error.code === "MCP_BRIDGE_TIMEOUT" || ["outcome_unknown", "unknown_response_shape"].includes(error.toolCode);
+}
+
 export class McpBitbucketAdapter {
   constructor({
     baseBranch = "",
     allowMerge = false,
     client,
-    server = "llm_bitbucket_mcp",
-    repository = "",
-    repositoryId = "",
-    project = "",
+    server = "atlassian",
+    workspaceId = "",
+    repoId = "",
     workspaceRoot = "",
+    allowedRemoteHosts = [],
     ...options
   } = {}) {
     this.baseBranch = baseBranch;
     this.allowMerge = allowMerge;
     this.client = client;
     this.server = server;
-    this.repository = repository;
-    this.repositoryId = repositoryId;
-    this.project = project;
+    this.workspaceId = workspaceId;
+    this.repoId = repoId;
+    // The name execution.allowedRepositories is compared with.
+    this.repository = repoId;
     this.workspaceRoot = workspaceRoot;
+    this.allowedRemoteHosts = allowedRemoteHosts;
     this.options = options;
     this.kind = "mcp";
   }
@@ -94,12 +101,16 @@ export class McpBitbucketAdapter {
       server: this.server,
       action: this.resolveOperation(operation, operation),
       payload: {
-        repository: this.repository,
         workspaceRoot: this.workspaceRoot,
         ...(this.options.runGitHooks === true ? { runGitHooks: true } : {}),
         ...payload
       }
     });
+  }
+
+  /** What the push address of the worktree is compared with. */
+  describeRemote() {
+    return { workspaceId: this.workspaceId, repoId: this.repoId, allowedRemoteHosts: this.allowedRemoteHosts };
   }
 
   /** Refuses a worktree with changes in it. Otherwise returns { currentBranch }. */
@@ -109,13 +120,12 @@ export class McpBitbucketAdapter {
 
   /** Puts the worktree on the current state of the base branch, before anyone reads the code. */
   async prepareWorktree() {
-    return this.requestWorktree("prepareWorktree", { baseBranch: this.baseBranch });
+    return this.requestWorktree("prepareWorktree", { ...this.describeRemote(), baseBranch: this.baseBranch });
   }
 
   /** Returns the branch really created: `avoidExisting` picks another name when the remote has this one. */
   async createBranch(ticket, branchName, { avoidExisting = false } = {}) {
     return this.requestWorktree("createBranch", {
-      project: this.project,
       baseBranch: this.baseBranch,
       branchName,
       avoidExisting,
@@ -136,22 +146,37 @@ export class McpBitbucketAdapter {
     return this.requestWorktree("resetWorkspace", { branchName, commitSha, baseBranch: this.baseBranch, ticket });
   }
 
-  /** `resume` accepts that the commit may be on the remote already. */
-  async pushBranch(ticket, branchName, { commitSha = "", startSha = "", allowedPaths = [], resume = false } = {}) {
-    return this.requestWorktree("pushBranch", { branchName, commitSha, startSha, allowedPaths, resume, ticket });
+  /**
+   * `resume` accepts that the commit may be on the remote already. `hasPullRequest`: a further
+   * commit for an open pull request, so none has to be created after the push.
+   */
+  async pushBranch(
+    ticket,
+    branchName,
+    { commitSha = "", startSha = "", allowedPaths = [], resume = false, hasPullRequest = false } = {}
+  ) {
+    return this.requestWorktree("pushBranch", {
+      ...this.describeRemote(),
+      branchName,
+      commitSha,
+      startSha,
+      allowedPaths,
+      resume,
+      hasPullRequest,
+      ticket
+    });
   }
 
   async openPullRequest(ticket, branchName, commitResult, options = {}) {
     const description =
       options.description ??
       `Automated harness pull request for ${ticket.key}`;
-    const response = await this.client.request({
+    const request = {
       server: this.server,
       action: this.resolveOperation("openPullRequest", "openPullRequest"),
       payload: {
-        repository: this.repository,
-        repositoryId: this.repositoryId,
-        project: this.project,
+        workspaceId: this.workspaceId,
+        repoId: this.repoId,
         sourceBranch: branchName,
         targetBranch: this.baseBranch,
         title: `[${ticket.key}] ${ticket.summary}`,
@@ -159,7 +184,17 @@ export class McpBitbucketAdapter {
         commitSha: commitResult.commitSha,
         ticket
       }
-    });
+    };
+    let response;
+    try {
+      response = await this.client.request(request);
+    } catch (error) {
+      const existing = hasUnclearOutcome(error) ? await this.findOpenPullRequest(ticket, branchName).catch(() => null) : null;
+      if (!existing) {
+        throw error;
+      }
+      return existing;
+    }
     return normalizePullRequestResponse(response, {
       fallbackTitle: `[${ticket.key}] ${ticket.summary}`,
       description
@@ -179,9 +214,8 @@ export class McpBitbucketAdapter {
       server: this.server,
       action,
       payload: {
-        repository: this.repository,
-        repositoryId: this.repositoryId,
-        project: this.project,
+        workspaceId: this.workspaceId,
+        repoId: this.repoId,
         sourceBranch: branchName,
         targetBranch: this.baseBranch,
         ticket
@@ -201,7 +235,7 @@ export class McpBitbucketAdapter {
     return this.client.request({
       server: this.server,
       action: this.resolveOperation(operation, operation),
-      payload: { repository: this.repository, repositoryId: this.repositoryId, pullRequestId, ...extras }
+      payload: { workspaceId: this.workspaceId, repoId: this.repoId, pullRequestId, ...extras }
     });
   }
 

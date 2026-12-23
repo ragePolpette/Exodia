@@ -12,7 +12,8 @@
         "ticketSource": "config.mockTickets"
       },
       "mcp": {
-        "server": "atlassian_rovo_mcp",
+        "server": "atlassian",
+        "cloudId": "your-site.atlassian.net",
         "jql": "project = YOUR_PROJECT AND statusCategory != Done",
         "filterId": ""
       }
@@ -75,9 +76,9 @@
         "existingPullRequests": []
       },
       "mcp": {
-        "server": "llm_bitbucket_mcp",
-        "repository": "your-repository",
-        "project": "YOUR_PROJECT",
+        "server": "atlassian",
+        "workspaceId": "your-workspace",
+        "repoId": "your-repository",
         "workspaceRoot": "C:\\path\\to\\your\\workspace",
         "operations": {
           "findOpenPullRequest": {
@@ -224,23 +225,40 @@
   },
   "mcpBridge": {
     "mode": "external",
+    "timeoutMs": 90000,
     "fixtureFile": "",
     "fixtures": {},
     "command": "your-mcp-bridge-command",
     "args": [],
     "allowedActionsByServer": {
-      "atlassian_rovo_mcp": [
+      "atlassian": [
         "searchTicketsByJql",
         "searchTicketsByFilter",
         "addTicketComment",
-        "listTicketComments"
+        "listTicketComments",
+        "findOpenPullRequest",
+        "openPullRequest",
+        "getPullRequest",
+        "listPullRequestComments",
+        "listPullRequestStatuses",
+        "getPullRequestFailureOutput",
+        "replyToPullRequestComment",
+        "inspectWorktree",
+        "prepareWorktree",
+        "createBranch",
+        "checkoutBranch",
+        "checkoutPullRequestBranch",
+        "createCommit",
+        "pushBranch",
+        "resetWorkspace",
+        "stashInterruptedWork"
       ],
       "your-slack-mcp-server": [
         "postMessage",
         "listThreadReplies"
       ]
     },
-    "envPassthrough": ["YOUR_BRIDGE_TOKEN_ENV_VAR"],
+    "envPassthrough": ["ATLASSIAN_EMAIL", "ATLASSIAN_API_TOKEN", "YOUR_BRIDGE_TOKEN_ENV_VAR"],
     "retries": 1,
     "retryableActions": [
       "searchTicketsByJql",
@@ -268,7 +286,7 @@
   },
   "followUp": {
     "enabled": true,
-    "allowedReviewers": ["your-reviewer-account-id", "Your Reviewer Display Name"],
+    "allowedReviewers": ["your-reviewer-account-id"],
     "maxRoundsPerPullRequest": 3
   },
   "unattended": {

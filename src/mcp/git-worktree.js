@@ -4,6 +4,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isInsidePaths, listChangedPaths, runGit } from "../process/run-git.js";
+import { McpToolError } from "./tool-call.js";
 
 const exodiaRepositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const worktreeActions = new Set([
@@ -37,7 +38,7 @@ async function runRemoteGit(workspaceRoot, args, options) {
   }
 }
 
-function requireWorkspaceRoot(payload, action) {
+export function requireWorkspaceRoot(payload, action) {
   const workspaceRoot = `${payload.workspaceRoot ?? ""}`.trim();
   if (!workspaceRoot) {
     throw new Error(
@@ -77,6 +78,50 @@ async function assertCleanWorktree(workspaceRoot) {
     throw gitError(
       "GIT_WORKTREE_DIRTY",
       `Ticket worktree ${workspaceRoot} has uncommitted changes; aborting before touching it`
+    );
+  }
+}
+
+/** The last two segments of a remote: <workspace>/<repository> in https, ssh and local addresses alike. */
+export function parseRemoteRepository(address) {
+  const segments = `${address ?? ""}`.trim().replace(/[?#].*$/, "").split(/[\\/:]+/).filter(Boolean);
+  return segments.slice(-2).join("/").replace(/\.git$/i, "").toLowerCase();
+}
+
+const bitbucketHosts = ["bitbucket.org", "altssh.bitbucket.org"];
+
+/** The host of a remote, or "local" for a folder of this computer. */
+export function parseRemoteHost(address) {
+  const text = `${address ?? ""}`.trim();
+  if (/^file:/i.test(text)) {
+    return "local";
+  }
+  if (/^[a-z][a-z\d+.-]*:\/\//i.test(text)) {
+    return URL.canParse(text) ? new URL(text).hostname.toLowerCase() : "";
+  }
+  // git@host:path. A single letter before the colon is a Windows drive.
+  const host = /^(?:[^@/\\]+@)?([^:/\\]{2,}):/.exec(text)?.[1];
+  return host ? host.toLowerCase() : "local";
+}
+
+/** The pull request is opened in the configured repository: the branch must not be pushed to another one. */
+export async function assertRemoteRepository(workspaceRoot, { workspaceId, repoId, allowedHosts = [] }) {
+  const configured = `${workspaceId}/${repoId}`;
+  const addresses = (await runGit(workspaceRoot, ["remote", "get-url", "--push", "--all", "origin"])).split(/\r?\n/);
+  // Only the parts are named: the address itself may carry credentials.
+  const other = addresses.map(parseRemoteRepository).find((name) => name !== configured.toLowerCase());
+  if (other !== undefined) {
+    throw new McpToolError(
+      "remote_mismatch",
+      `refusing to push: the remote "origin" of the worktree is ${other || "not readable"}, the configured repository is ${configured} (adapters.bitbucket.mcp.workspaceId and repoId)`
+    );
+  }
+  const hosts = [...bitbucketHosts, ...allowedHosts.map((host) => `${host}`.toLowerCase())];
+  const strange = addresses.map(parseRemoteHost).find((host) => !hosts.includes(host));
+  if (strange !== undefined) {
+    throw new McpToolError(
+      "remote_mismatch",
+      `refusing to push: the remote "origin" of the worktree is on ${strange || "an unreadable host"}, not on bitbucket.org; if that is right, for example an alias of ~/.ssh/config, add "${strange}" to adapters.bitbucket.mcp.allowedRemoteHosts`
     );
   }
 }

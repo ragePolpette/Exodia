@@ -3,17 +3,26 @@ import { existsSync } from "node:fs";
 import { runCycle } from "./orchestration/run-cycle.js";
 import { runHarness } from "./orchestration/run-harness.js";
 import { renderDoctorReport, runDoctor } from "./doctor/doctor-service.js";
-import { loadConfig } from "./config/load-config.js";
+import { loadConfig as readConfig } from "./config/load-config.js";
 import { InteractionStore } from "./interaction/interaction-store.js";
 import { collectMonitoringSnapshot } from "./monitoring/monitoring-service.js";
 import { renderMonitoringSnapshot } from "./monitoring/render-monitor-report.js";
 import { renderPublishReadinessReport, runPublishReadinessReview } from "./review/publish-readiness.js";
 import { resolveWorkspaceRootForChecks } from "./review/resolve-check-workspace.js";
 import { resolveScheduleProfile, withRunLock } from "./scheduling/scheduling-service.js";
+import { hideBridgeCredentials, takeBridgeCredentials } from "./security/bridge-credentials.js";
+import { takeRegistryCredentials } from "./security/registry-credentials.js";
 import { renderScanReport, scanWorkspace } from "./security/public-hygiene.js";
 import { releaseHeldLocksSync } from "./scheduling/run-lock.js";
 import { killRunningProcessesSync } from "./process/run-process.js";
 import { serve, takeAdminToken } from "./serve/serve.js";
+
+/** Every command starts here, so nothing is started before the credentials are out of the environment. */
+async function loadConfig(configPath) {
+  const config = await readConfig(configPath);
+  await takeRegistryCredentials(config);
+  return config;
+}
 
 function parseArgs(argv) {
   const [first, ...remaining] = argv;
@@ -241,8 +250,10 @@ async function runServeCommand(options, token) {
 }
 
 async function main() {
-  // Before anything else is started: no command but `serve` has a use for the admin key.
+  // Before anything else is started: what it starts has no use for the admin key, and only the
+  // bridge has one for the credentials.
   const token = takeAdminToken();
+  takeBridgeCredentials();
   const options = parseArgs(process.argv.slice(2));
   if (options.help) {
     console.log(renderHelp());
@@ -276,7 +287,7 @@ async function main() {
 
   if (options.command === "doctor") {
     const result = await runDoctor(await loadConfig(options.configPath), { probe: options.probe });
-    console.log(options.json ? JSON.stringify(result, null, 2) : renderDoctorReport(result));
+    console.log(hideBridgeCredentials(options.json ? JSON.stringify(result, null, 2) : renderDoctorReport(result)));
     if (result.status !== "passed") {
       process.exitCode = 1;
     }
@@ -394,16 +405,16 @@ async function main() {
     console.log(renderSummary({ ...summary, report: effectiveReport }));
   };
 
+  const config = await loadConfig(options.configPath);
   if (options.ignoreLock) {
     await runUntilStopped(runDirect);
     return;
   }
 
-  const config = await loadConfig(options.configPath);
   await withRunLock(config.scheduling.lockFile, () => runUntilStopped(runDirect));
 }
 
 main().catch((error) => {
-  console.error(error instanceof Error ? error.stack : String(error));
+  console.error(hideBridgeCredentials(error instanceof Error ? error.stack : String(error)));
   process.exitCode = 1;
 });

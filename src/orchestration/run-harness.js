@@ -10,6 +10,8 @@ import { redactText } from "../security/redaction.js";
 import { TicketMapper } from "../targeting/ticket-mapper.js";
 import { renderTriageReport } from "../triage/render-triage-report.js";
 import {
+  checkBitbucketAccess,
+  checkConnectedServers,
   createRunContext,
   createRunServices,
   recoverInterruptedRun,
@@ -290,6 +292,7 @@ export async function runHarness({
 
     if (!givenServices) {
       await recoverInterruptedRun(context, services);
+      await checkConnectedServers(context, services);
     }
 
     if (!dryRun) {
@@ -312,7 +315,9 @@ export async function runHarness({
       progress.ticketCount = tickets.length;
       await workflowStore?.ensureTickets(tickets);
     }
+    // Before the first paid call, and first what touches nothing: the pull requests, then the worktree.
     if (tickets.length > 0 && mode === "triage-and-execution") {
+      await checkBitbucketAccess(context, services, tickets[0]);
       worktree = new WorktreePreparation({ executionAgent, bitbucketAdapter, ticketMapper, logger });
       const { ready, refused } = await worktree.open(tickets);
       if (refused.length > 0 && onTicketsRefused) {

@@ -1,6 +1,6 @@
 import { isDeferredStatus } from "../contracts/harness-contracts.js";
 import { isRuntimeUnavailableCode } from "../agent-runtime/runtime-diagnostics.js";
-import { isRunStoppedError } from "../agent-runtime/runtime-usage-ledger.js";
+import { deferredStatusOf, isDeferredError, isRunStoppedError } from "../agent-runtime/runtime-usage-ledger.js";
 import { isServiceOutage } from "../mcp/service-outage.js";
 import { trackPullRequests } from "../followup/follow-up-service.js";
 import { describeTicketResult } from "./describe-ticket-result.js";
@@ -12,7 +12,8 @@ const firstRetryMinutes = 30;
 const maxRetryMinutes = 24 * 60;
 // Trying again is free as long as the runtime was not used, so it may happen more often.
 const maxFreeRetryMinutes = 2 * 60;
-// How many times a ticket may cost money without coming to an end, by no fault of its own.
+// How many times a ticket may cost money without coming to an end, by no fault of its own. When a
+// server is to blame, `unattended.maxAttemptsPerTicket` is the limit.
 const maxPaidRetries = { deferred_budget: 3, later: 5 };
 
 function isKnownRepo(repoTarget) {
@@ -149,19 +150,46 @@ export class TicketIntake {
   }
 
   hasPaidFor(ticketKey) {
-    return (this.services.agentRuntime.usageLedger.summary().byTicket[ticketKey]?.costUsd ?? 0) > 0;
+    return this.services.agentRuntime.usageLedger.countPaidCalls(ticketKey) > 0;
   }
 
-  /** The attempts after this run, and whether they are used up without the ticket being at fault. */
+  /** The attempts after this run, how many of them were lost, and whether that was the last one. */
   countAttempt(item, status, retry) {
     const paid = this.hasPaidFor(item.ticketKey);
-    if (status === "interrupted" || (status === "deferred_budget" && !paid)) {
+    if (status === "interrupted" || (isDeferredStatus(status) && !paid)) {
       return { attempts: item.attempts, exhausted: false };
     }
-    const postponed = status === "deferred_budget" || retry === "later";
+    if (retry === "outage" && paid) {
+      const attempts = nextAttempt(item.attempts, "failed");
+      return { attempts, lost: attempts.count, exhausted: attempts.count >= this.context.config.unattended.maxAttemptsPerTicket };
+    }
+    const postponed = status === "deferred_budget" || retry === "later" || retry === "outage";
     const attempts = nextAttempt(item.attempts, postponed ? "later" : retry, Date.now(), { paid });
     const limit = maxPaidRetries[status] ?? maxPaidRetries.later;
-    return { attempts, exhausted: postponed && paid && attempts.paid >= limit };
+    return { attempts, lost: attempts.paid, exhausted: postponed && paid && attempts.paid >= limit };
+  }
+
+  /** Where a ticket stands after a run: money lost again and again, by no fault of its own, ends with a person. */
+  settle(item, { status, reason, retry }) {
+    const { attempts, lost, exhausted } = this.countAttempt(item, status, retry);
+    return exhausted
+      ? {
+          status: "needs_human",
+          reason: `given up after ${lost} paid attempts without a result, last: ${reason}`,
+          attempts: { ...attempts, count: this.context.config.unattended.maxAttemptsPerTicket, retryAt: "" }
+        }
+      : { status, reason, attempts };
+  }
+
+  announceProblem({ ticketKey, status, reasonCode }) {
+    const event = { ticketKey, status, reasonCode };
+    if (status === "failed") {
+      this.emit("ticket.failed", { level: "ERROR", ...event });
+    } else if (status === "deferred_unavailable") {
+      this.emit("ticket.deferred", { level: "WARN", ...event });
+    } else if (status === "blocked" || status === "needs_human" || reasonCode === "worktree_claimed") {
+      this.emit("ticket.blocked", { level: "WARN", ...event });
+    }
   }
 
   /** A ticket takes minutes: whoever looks at it sees the step it is at. */
@@ -178,20 +206,15 @@ export class TicketIntake {
     const described = describeTicketResult({ summary, ticketKey, awaiting: awaiting.has(ticketKey) });
     const { phase, retry, reasonCode, memoryItems, branchName = "", pullRequestUrl = "" } = described;
     const item = await this.workItems.get(ticketKey);
-    const { attempts, exhausted } = this.countAttempt(item, described.status, retry);
-    const status = exhausted ? "needs_human" : described.status;
-    const reason = exhausted
-      ? `given up after ${attempts.paid} paid attempts without a result, last: ${described.reason}`
-      : described.reason;
+    const settled = this.settle(item, { status: described.status, reason: described.reason, retry });
+    const { status } = settled;
     const repoTarget = summary.triage.find((entry) => entry.ticket_key === ticketKey)?.repo_target;
     await this.workItems.update(ticketKey, {
       phase,
-      status,
-      reason,
+      ...settled,
       branchName,
       pullRequestUrl,
       memoryItems,
-      attempts: exhausted ? { ...attempts, count: this.context.config.unattended.maxAttemptsPerTicket, retryAt: "" } : attempts,
       ...(repoTarget ? { repoTarget } : {})
     });
 
@@ -201,10 +224,8 @@ export class TicketIntake {
     }
     if (awaiting.has(ticketKey) && !awaitingBefore.has(ticketKey)) {
       this.emit("approval.requested", { level: "WARN", ...event });
-    } else if (status === "failed") {
-      this.emit("ticket.failed", { level: "ERROR", ...event });
-    } else if (status === "blocked" || status === "needs_human" || reasonCode === "worktree_claimed") {
-      this.emit("ticket.blocked", { level: "WARN", ...event });
+    } else {
+      this.announceProblem(event);
     }
     if (status === "pr_opened" && !this.context.dryRun) {
       this.emit("pr.opened", { ticketKey, status, pullRequestUrl: toPublicUrl(pullRequestUrl) });
@@ -222,16 +243,14 @@ export class TicketIntake {
       }
 
       const item = await this.workItems.get(ticketKey);
-      const later = isRuntimeUnavailableCode(error.code) || isServiceOutage(error);
-      const attempts = nextAttempt(item.attempts, later ? "later" : "failed", Date.now(), { paid: this.hasPaidFor(ticketKey) });
-      // Without this limit an outage that begins after the paid work would be paid for again and again.
-      const exhausted = attempts.paid >= maxPaidRetries.later;
-      await this.workItems.update(ticketKey, {
-        status: exhausted ? "needs_human" : "failed",
-        reason: error.message,
-        attempts: exhausted ? { ...attempts, count: this.context.config.unattended.maxAttemptsPerTicket } : attempts
-      });
-      this.emit("ticket.failed", { level: "ERROR", ticketKey, status: "failed", reasonCode: error.code });
+      const status = isDeferredError(error) ? deferredStatusOf(error) : "failed";
+      const retry = isServiceOutage(error) ? "outage" : isRuntimeUnavailableCode(error.code) ? "later" : "failed";
+      const settled = this.settle(item, { status, reason: error.message, retry });
+      await this.workItems.update(ticketKey, settled);
+      // The failed cycle is news enough while the ticket has lost nothing.
+      if (settled.attempts !== item.attempts) {
+        this.announceProblem({ ticketKey, status: settled.status, reasonCode: error.code });
+      }
     }
   }
 }

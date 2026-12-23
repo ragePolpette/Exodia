@@ -1,3 +1,5 @@
+import { hideBridgeCredentials } from "./bridge-credentials.js";
+
 const defaultRedactionConfig = {
   enabled: true,
   redactSecrets: true,
@@ -43,11 +45,10 @@ function isDecimalPart(match, before) {
 
 export function redactText(value, config = {}) {
   const resolved = resolveRedactionConfig(config);
+  let redacted = hideBridgeCredentials(value);
   if (!resolved.enabled || typeof value !== "string" || !value) {
-    return value;
+    return redacted;
   }
-
-  let redacted = value;
 
   if (resolved.redactSecrets) {
     for (const pattern of secretPatterns) {

@@ -1,12 +1,14 @@
-// The pull request tools of llm-bitbucket-mcp that Exodia calls, with their arguments and results.
+// The Bitbucket tools of the Atlassian MCP server (version 2) that Exodia calls. The results have the
+// shape of the Bitbucket REST API 2.0, which is what the real server is assumed to pass on.
 // Merging and declining are not here: in the demo, as in production, only a person does that.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 
 export const forgeUrl = "https://forge.example.invalid/demo/invoice-kit";
 const botName = "Exodia Bot";
 
 function jsonResult(data) {
-  return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
+  return { content: [{ type: "text", text: JSON.stringify(data) }] };
 }
 
 function requirePullRequest(state, id) {
@@ -17,16 +19,69 @@ function requirePullRequest(state, id) {
   return pullRequest;
 }
 
-function summarize({ description: _description, ...summary }) {
-  return summary;
+function findCommit(originPath, branch) {
+  try {
+    return execFileSync("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], {
+      cwd: originPath,
+      encoding: "utf8",
+      windowsHide: true
+    }).trim();
+  } catch {
+    return "";
+  }
 }
 
-function assertBranchExists(originPath, branch) {
-  try {
-    execFileSync("git", ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: originPath, windowsHide: true });
-  } catch {
-    throw new Error(`source.branch: branch "${branch}" does not exist`);
-  }
+/** Every person of the sandbox has an account id that depends on the name only. */
+export function accountIdOf(name) {
+  const digest = createHash("sha256").update(name).digest("hex");
+  return `712020:${digest.slice(0, 8)}-${digest.slice(8, 12)}-${digest.slice(12, 16)}-${digest.slice(16, 20)}-${digest.slice(20, 32)}`;
+}
+
+function describeUser(name) {
+  return { type: "user", display_name: name, account_id: accountIdOf(name) };
+}
+
+function describePullRequest(pullRequest, originPath) {
+  const repository = { type: "repository", full_name: "demo/invoice-kit" };
+  const describeBranch = (name) => ({ branch: { name }, commit: { hash: findCommit(originPath, name) }, repository });
+  return {
+    type: "pullrequest",
+    id: pullRequest.id,
+    title: pullRequest.title,
+    description: pullRequest.description,
+    state: pullRequest.state,
+    author: describeUser(pullRequest.author),
+    source: describeBranch(pullRequest.source_branch),
+    destination: describeBranch(pullRequest.destination_branch),
+    created_on: pullRequest.created_on,
+    updated_on: pullRequest.updated_on,
+    links: { html: { href: pullRequest.link } }
+  };
+}
+
+function describeComment(comment) {
+  return {
+    type: "pullrequest_comment",
+    id: comment.id,
+    content: { raw: comment.content, markup: "markdown" },
+    user: describeUser(comment.author),
+    created_on: comment.created_on,
+    deleted: false,
+    ...(comment.inline ? { inline: comment.inline } : {}),
+    ...(comment.parent_id ? { parent: { id: comment.parent_id } } : {})
+  };
+}
+
+function paginate(entries, { page = 1, pagelen = 10 }) {
+  const values = entries.slice((page - 1) * pagelen, page * pagelen);
+  const hasNext = page * pagelen < entries.length;
+  return jsonResult({
+    values,
+    page,
+    pagelen,
+    size: entries.length,
+    ...(hasNext ? { next: `${forgeUrl}?pagelen=${pagelen}&page=${page + 1}` } : {})
+  });
 }
 
 export function addForgeComment(state, { pullRequestId, author, content, parentId = null }) {
@@ -44,29 +99,32 @@ export function addForgeComment(state, { pullRequestId, author, content, parentI
 }
 
 export function createForgeTools(store, { originPath }) {
-  const forRepository = { optional: ["repository_id"] };
-  const forPullRequest = { required: ["pr_id"], ...forRepository };
+  const repository = ["workspaceId", "repoId"];
+  const forPullRequest = [...repository, "prId"];
+  const paging = ["page", "pagelen"];
   return {
-    find_open_pull_request: {
-      required: ["source_branch"],
-      optional: ["repository_id", "destination_branch"],
-      run: ({ source_branch: source, destination_branch: destination }) => {
-        const match = store
+    listBitbucketRepoPullRequests: {
+      required: repository,
+      optional: ["state", "q", ...paging],
+      run: ({ state: wanted = "OPEN", q = "", ...options }) => {
+        const branch = /source\.branch\.name = "([^"]*)"/.exec(q)?.[1];
+        const found = store
           .read("forge")
-          .pullRequests.find(
-            (entry) =>
-              entry.state === "OPEN" &&
-              entry.source_branch === source &&
-              (!destination || entry.destination_branch === destination)
-          );
-        return jsonResult({ pull_request: match ? summarize(match) : null, truncated: false });
+          .pullRequests.filter((entry) => entry.state === wanted && (!branch || entry.source_branch === branch));
+        return paginate(found.map((entry) => describePullRequest(entry, originPath)), options);
       }
     },
-    create_pull_request: {
-      required: ["title", "source_branch"],
-      optional: ["repository_id", "description", "destination_branch", "close_source_branch", "reviewers"],
-      run: ({ title, source_branch: source, destination_branch: destination = "main", description = "" }) => {
-        assertBranchExists(originPath, source);
+    getBitbucketRepoPullRequest: {
+      required: forPullRequest,
+      run: ({ prId }) => jsonResult(describePullRequest(requirePullRequest(store.read("forge"), prId), originPath))
+    },
+    createBitbucketRepoPullRequest: {
+      required: [...repository, "title", "sourceBranch"],
+      optional: ["description", "targetBranch", "closeSourceBranch", "reviewers", "draft"],
+      run: ({ title, sourceBranch, targetBranch = "main", description = "" }) => {
+        if (!findCommit(originPath, sourceBranch)) {
+          throw new Error(`source.branch: branch "${sourceBranch}" does not exist`);
+        }
         const created = store.update("forge", (state) => {
           const id = state.pullRequests.length + 1;
           const now = new Date().toISOString();
@@ -76,8 +134,8 @@ export function createForgeTools(store, { originPath }) {
             description,
             state: "OPEN",
             author: botName,
-            source_branch: source,
-            destination_branch: destination,
+            source_branch: sourceBranch,
+            destination_branch: targetBranch,
             created_on: now,
             updated_on: now,
             link: `${forgeUrl}/pull-requests/${id}`
@@ -85,51 +143,43 @@ export function createForgeTools(store, { originPath }) {
           state.pullRequests.push(pullRequest);
           return pullRequest;
         });
-        return jsonResult({
-          id: created.id,
-          title: created.title,
-          link: created.link,
-          source_branch: created.source_branch,
-          destination_branch: created.destination_branch
-        });
+        return jsonResult(describePullRequest(created, originPath));
       }
     },
-    get_pull_request: {
-      ...forPullRequest,
-      run: ({ pr_id: id }) => jsonResult(requirePullRequest(store.read("forge"), id))
-    },
-    get_pull_request_comments: {
-      ...forPullRequest,
-      run: ({ pr_id: id }) => {
-        const comments = store
-          .read("forge")
-          .comments.filter((comment) => comment.pullRequestId === id)
-          .map(({ pullRequestId: _pullRequestId, ...comment }) => comment);
-        return jsonResult({ count: comments.length, truncated: false, comments });
+    listBitbucketRepoPullRequestComments: {
+      required: forPullRequest,
+      optional: paging,
+      run: ({ prId, ...options }) => {
+        const comments = store.read("forge").comments.filter((comment) => comment.pullRequestId === prId);
+        return paginate(comments.map(describeComment), options);
       }
     },
-    get_pull_request_statuses: {
-      ...forPullRequest,
-      run: () => jsonResult({ count: 0, truncated: false, statuses: [] })
-    },
-    get_pull_request_pipeline_failure_output: {
-      ...forPullRequest,
-      run: () => jsonResult({ pipeline_count: 0, failure_count: 0, failures: [] })
-    },
-    reply_to_pull_request_comment: {
-      required: ["pr_id", "parent_id", "content"],
-      ...forRepository,
-      run: ({ pr_id: id, parent_id: parentId, content }) => {
-        const reply = store.update("forge", (state) => {
-          const { link } = requirePullRequest(state, id);
-          return { ...addForgeComment(state, { pullRequestId: id, author: botName, content, parentId }), link };
+    addBitbucketRepoPullRequestComment: {
+      required: [...forPullRequest, "content"],
+      optional: ["parentCommentId"],
+      run: ({ prId, parentCommentId = null, content }) => {
+        const comment = store.update("forge", (state) => {
+          requirePullRequest(state, prId);
+          return addForgeComment(state, { pullRequestId: prId, author: botName, content, parentId: parentCommentId });
         });
-        return jsonResult({
-          success: true,
-          comment_id: reply.id,
-          parent_id: parentId,
-          link: `${reply.link}#comment-${reply.id}`
-        });
+        return jsonResult(describeComment(comment));
+      }
+    },
+    // The repository of the sandbox has no pipelines, as many real ones: its build state is unknown.
+    listBitbucketRepoPipelines: {
+      required: repository,
+      optional: ["sort", ...paging],
+      run: (options) => paginate([], options)
+    },
+    listBitbucketRepoPipelineSteps: {
+      required: [...repository, "pipelineId"],
+      optional: paging,
+      run: (options) => paginate([], options)
+    },
+    getBitbucketRepoPipelineStepLog: {
+      required: [...repository, "pipelineId", "stepId"],
+      run: () => {
+        throw new Error("Step not found");
       }
     }
   };

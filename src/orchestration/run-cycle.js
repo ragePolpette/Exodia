@@ -6,7 +6,7 @@ import { redactText } from "../security/redaction.js";
 import { createCycleId, CycleStore } from "./cycle-store.js";
 import { TicketIntake } from "./intake.js";
 import { PublicationResumer } from "./resume-publications.js";
-import { createRunContext, createRunServices, recoverInterruptedRun } from "./run-context.js";
+import { checkConnectedServers, createRunContext, createRunServices, recoverInterruptedRun } from "./run-context.js";
 import { summarizeQueue, WorkItemStore } from "./work-item-store.js";
 
 const counterByEvent = {
@@ -23,9 +23,12 @@ function roundUsd(value) {
 }
 
 /** Why new tickets have to wait, or an empty string when the review queue leaves room for them. */
-function findIntakeBlocker({ followUps, queue, ledger, unattended, abortSignal }) {
+function findIntakeBlocker({ publications, followUps, queue, ledger, unattended, abortSignal }) {
   if (abortSignal?.aborted) {
     return "stopping";
+  }
+  if (publications.unavailable) {
+    return "pull_requests_not_opened";
   }
   if (followUps.unreadable > 0) {
     return "pull_requests_unreadable";
@@ -33,7 +36,7 @@ function findIntakeBlocker({ followUps, queue, ledger, unattended, abortSignal }
   if (queue.actionable > 0) {
     return "review_queue_not_clear";
   }
-  if (queue.openPullRequests >= unattended.maxOpenPullRequests) {
+  if (queue.openPullRequests + publications.waiting >= unattended.maxOpenPullRequests) {
     return "max_open_pull_requests";
   }
   return ledger.isExhausted() ? "budget_exhausted" : "";
@@ -105,6 +108,7 @@ async function runLockedCycle({ context, cycles, workItems, emit }) {
     services.agentRuntime.onUsage = ({ ticketKey, costUsd, totalUsd }) =>
       recordSpending({ cycles, workItems, runId, ticketKey, costUsd, totalUsd });
     await recoverInterruptedRun(context, services);
+    await checkConnectedServers(context, services);
 
     const followUps = await new PullRequestFollowUpService({
       config,
@@ -118,11 +122,12 @@ async function runLockedCycle({ context, cycles, workItems, emit }) {
     result.followUps = followUps.handled;
     followUps.worked.forEach((ticketKey) => worked.add(ticketKey));
 
-    const resumed = await new PublicationResumer({ context, services, workItems, emit: track }).run();
-    resumed.forEach((ticketKey) => worked.add(ticketKey));
+    const publications = await new PublicationResumer({ context, services, workItems, emit: track }).run();
+    publications.worked.forEach((ticketKey) => worked.add(ticketKey));
     await trackPullRequests({ records: await services.ticketMemoryAdapter.listRecords(), workItems });
 
     reasonCode = findIntakeBlocker({
+      publications,
       followUps,
       queue: summarizeQueue(await workItems.list()),
       ledger: services.agentRuntime.usageLedger,

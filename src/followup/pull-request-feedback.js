@@ -1,4 +1,4 @@
-import { isAuthorizedResponder, isFunctionalInteractionResponse } from "../interaction/interaction-contracts.js";
+import { isFunctionalInteractionResponse } from "../interaction/interaction-contracts.js";
 
 export const replyPrefix = "[Exodia]";
 const maxCommentsPerRound = 20;
@@ -16,9 +16,19 @@ function latestStatusPerKey(statuses) {
   return [...latest.values()];
 }
 
-// Bitbucket does not name the commit of a status: a new build has a new address and a new date.
+// A new build of the same kind has a new address and a new date.
 function failureSignature(status) {
   return [status.key, status.url, status.createdAt].join("|");
+}
+
+function normalizeId(value) {
+  return `${value ?? ""}`.trim().toLowerCase().replace(/^\{(.*)\}$/, "$1");
+}
+
+/** Only the ids of an account count: a display name can be changed by anybody, to anything. */
+export function isAuthorizedReviewer(comment, allowedReviewers = []) {
+  const allowed = new Set(allowedReviewers.map(normalizeId).filter(Boolean));
+  return (comment.authorIds ?? []).some((id) => allowed.has(normalizeId(id)));
 }
 
 /**
@@ -31,7 +41,7 @@ export function selectFeedback({ comments = [], statuses = [], followUp, allowed
     (comment) =>
       !known.has(`${comment.id}`) &&
       !comment.text.trimStart().startsWith(replyPrefix) &&
-      isAuthorizedResponder(comment, allowedReviewers)
+      isAuthorizedReviewer(comment, allowedReviewers)
   );
   const requests = fresh
     .filter((comment) => isFunctionalInteractionResponse(comment.text))

@@ -12,7 +12,8 @@
         "ticketSource": "config.mockTickets"
       },
       "mcp": {
-        "server": "atlassian_rovo_mcp",
+        "server": "atlassian",
+        "cloudId": "your-site.atlassian.net",
         "jql": "project = YOUR_PROJECT AND statusCategory != Done",
         "filterId": ""
       }
@@ -75,9 +76,9 @@
         "existingPullRequests": []
       },
       "mcp": {
-        "server": "llm_bitbucket_mcp",
-        "repository": "your-repository",
-        "project": "YOUR_PROJECT",
+        "server": "atlassian",
+        "workspaceId": "your-workspace",
+        "repoId": "your-repository",
         "workspaceRoot": "C:\\path\\to\\your\\workspace",
         "operations": {
           "findOpenPullRequest": {
@@ -183,16 +184,22 @@
   },
   "mcpBridge": {
     "mode": "external",
+    "timeoutMs": 90000,
+    "envPassthrough": ["ATLASSIAN_EMAIL", "ATLASSIAN_API_TOKEN"],
     "fixtureFile": "",
     "fixtures": {},
     "command": "your-mcp-bridge-command",
     "args": [],
     "allowedActionsByServer": {
-      "atlassian_rovo_mcp": [
+      "atlassian": [
         "searchTicketsByJql",
         "searchTicketsByFilter",
         "addTicketComment",
-        "listTicketComments"
+        "listTicketComments",
+        "findOpenPullRequest",
+        "getPullRequest",
+        "listPullRequestComments",
+        "listPullRequestStatuses"
       ],
       "your-slack-mcp-server": [
         "postMessage",

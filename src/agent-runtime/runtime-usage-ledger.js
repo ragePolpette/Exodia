@@ -1,4 +1,5 @@
 import { AgentRuntimeInvocationError, buildRuntimeDiagnostics } from "./runtime-diagnostics.js";
+import { isServerUnavailable } from "../mcp/service-outage.js";
 
 export const runBudgetExhaustedCode = "AGENT_RUNTIME_RUN_BUDGET_EXHAUSTED";
 export const runCancelledCode = "AGENT_RUNTIME_RUN_CANCELLED";
@@ -44,8 +45,16 @@ export function isRunStoppedError(error) {
   return error?.code === runBudgetExhaustedCode || error?.code === runCancelledCode;
 }
 
-/** Status of the ticket whose work a stopped run left undone. */
+/** The run stopped, or a server it needs is gone: neither says anything about the ticket. */
+export function isDeferredError(error) {
+  return isRunStoppedError(error) || isServerUnavailable(error);
+}
+
+/** Status of the ticket whose work was left undone. */
 export function deferredStatusOf(error) {
+  if (isServerUnavailable(error)) {
+    return "deferred_unavailable";
+  }
   return error?.code === runCancelledCode ? "interrupted" : "deferred_budget";
 }
 
@@ -64,6 +73,7 @@ export class RuntimeUsageLedger {
     this.totals = emptyTotals();
     this.byPhase = new Map();
     this.byTicket = new Map();
+    this.paidCalls = new Map();
     this.errors = [];
   }
 
@@ -71,9 +81,23 @@ export class RuntimeUsageLedger {
     this.errors.push({ phase, ticketKey, code: code || "AGENT_RUNTIME_FAILED" });
   }
 
+  /** Not every provider says what a call has cost: one that gave an answer was paid for too. */
+  recordAnswer(ticketKey = "") {
+    this.paidCalls.set(ticketKey, this.countPaidCalls(ticketKey) + 1);
+  }
+
+  /** Only good to see whether it grew: a call with an answer and a cost counts twice. */
+  countPaidCalls(ticketKey) {
+    return this.paidCalls.get(ticketKey) ?? 0;
+  }
+
   record({ phase = "", ticketKey = "", usage } = {}) {
     if (!usage) {
       return;
+    }
+
+    if (finiteNumber(usage.costUsd) > 0) {
+      this.recordAnswer(ticketKey);
     }
 
     addUsage(this.totals, usage);

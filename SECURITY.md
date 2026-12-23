@@ -8,12 +8,13 @@ This policy covers the code in this repository: the harness, its adapters and br
 
 Exodia reads tickets and comments written by other people, starts a coding agent on a repository, and opens pull requests without supervision. [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) lists the attackers, the controls, the tests behind them, and the remaining risk.
 
-Two things to know before you run it with write access:
+Three things to know before you run it with write access:
 
 - Allowlisted commands such as `npm test` run code the agent has just written, as your user and without a sandbox. If people you do not trust can write tickets, use a separate user account, a container, or a virtual machine.
-- `llm-bitbucket-mcp` reports display names and no account ids. Anybody who can comment on a pull request and takes the name of an authorized reviewer is treated as that reviewer.
+- If you sign in to Atlassian with the browser, the sign-in is stored in a file in your home directory, which every program of the same user can read. Prefer an API token from the vault of the dashboard.
+- Exodia has not yet run against the real Atlassian service. Start in dry-run, and with an account that has no more rights than it needs.
 
-Credentials come from the environment of the process that starts Exodia, such as an MCP dashboard or a secret manager. They must not be stored in repository files. Do not use `.env` or `.env.local` files.
+Credentials come from the environment of the process that starts Exodia, such as an MCP dashboard or a secret manager. The Atlassian credentials are handed only to the process that talks to the servers. Credentials must not be stored in repository files. Do not use `.env` or `.env.local` files.
 
 ## Reporting a Vulnerability
 

@@ -57,7 +57,7 @@ function createConfig(overrides = {}) {
           workspaceRoot: ""
         },
         mcp: {
-          server: "llm-bitbucket-mcp"
+          server: "atlassian"
         }
       }
     },

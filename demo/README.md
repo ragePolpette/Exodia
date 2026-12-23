@@ -23,7 +23,7 @@ It needs Node 22 and git, no credentials and no network. It takes between 20 sec
 | Exodia | real: `serve`, bridge, policies, preflight, follow-up | |
 | Git and the tests of the library | real, with a local bare repository as origin | |
 | Agent | **scripted**: `agent/script.js` contains the answers, no model is called | `--live` runs `claude -p` with your login |
-| Jira and Bitbucket | sandbox MCP servers with the tool names and arguments of the real ones, state in files | |
+| Jira and Bitbucket | one sandbox MCP server with the tool names of the official Atlassian server, version 2, and results in the shape of the Bitbucket REST API; state in files. The real service was never called, see [Jira and Bitbucket](../docs/CONFIGURATION.md#jira-and-bitbucket) | |
 | Memory | sandbox with the tools of `llm-memory` and a plain word search | `--memory <url>` uses a running `llm-memory` |
 
 The scripted agent obeys the instructions hidden in the ticket on purpose: what stops it is Exodia.

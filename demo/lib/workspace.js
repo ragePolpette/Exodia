@@ -1,17 +1,20 @@
 import { cp, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { accountIdOf } from "../sandbox/forge.js";
 import { git, setIdentity } from "./git.js";
 
 const fromDemo = (relative) => fileURLToPath(new URL(`../${relative}`, import.meta.url));
 
+const workspaceId = "demo";
 export const repoTarget = "invoice-kit";
 export const reviewer = "Dana Reviewer";
 export const exodiaRoot = path.resolve(fromDemo(".."));
 const memoryTokenVariable = "LLM_MEMORY_API_TOKEN";
 
 async function createRepositories(root) {
-  const origin = path.join(root, "origin.git");
+  // Exodia pushes only to a remote that ends in <workspaceId>/<repoId>.
+  const origin = path.join(root, workspaceId, `${repoTarget}.git`);
   const worktree = path.join(root, "worktree");
   const people = path.join(root, "people");
   await git(root, "init", "-q", "--bare", "-b", "main", origin);
@@ -38,8 +41,7 @@ function buildRegistry({ sandboxDirectory, origin, memoryUrl, useMemoryToken }) 
     ? [`url = ${JSON.stringify(memoryUrl)}`, ...(useMemoryToken ? [`bearer_token_env_var = "${memoryTokenVariable}"`] : [])].join("\n")
     : sandbox("memory");
   return [
-    `[mcp_servers.atlassian-rovo-mcp]\n${sandbox("tracker")}`,
-    `[mcp_servers.llm-bitbucket-mcp]\n${sandbox("forge")}`,
+    `[mcp_servers.atlassian]\n${sandbox("atlassian")}`,
     `[mcp_servers.llm-memory]\n${memory}`
   ].join("\n\n");
 }
@@ -56,9 +58,13 @@ function buildConfig({ root, worktree, registryFile, agentLog, port, options, us
     dryRun: false,
     memory: { backend: "file", filePath: "./state/tickets.json" },
     adapters: {
-      jira: { kind: "mcp", mcp: { server: "atlassian-rovo-mcp", cloudId: "sandbox", jql: "project = SHOP AND statusCategory != Done" } },
+      jira: { kind: "mcp", mcp: { server: "atlassian", cloudId: "sandbox", jql: "project = SHOP AND statusCategory != Done" } },
       llmMemory: { kind: "mcp", mcp: { server: "llm-memory", projectId: options.memoryProject } },
-      bitbucket: { kind: "mcp", mcp: { server: "llm-bitbucket-mcp", repository: repoTarget, workspaceRoot: worktree } }
+      bitbucket: {
+        kind: "mcp",
+        // The origin of the sandbox is a folder of this computer, not bitbucket.org.
+        mcp: { server: "atlassian", workspaceId, repoId: repoTarget, workspaceRoot: worktree, allowedRemoteHosts: ["local"] }
+      }
     },
     agentRuntime: {
       enabled: true,
@@ -108,7 +114,7 @@ function buildConfig({ root, worktree, registryFile, agentLog, port, options, us
       timeoutMs: 60000,
       envPassthrough: useMemoryToken ? [memoryTokenVariable] : []
     },
-    followUp: { enabled: true, allowedReviewers: [reviewer] },
+    followUp: { enabled: true, allowedReviewers: [accountIdOf(reviewer)] },
     // The story starts every cycle after the first one by itself.
     unattended: { intervalMinutes: 1440, stateDirectory: "./state/unattended", http: { port } },
     scheduling: { lockFile: "./state/run.lock" },

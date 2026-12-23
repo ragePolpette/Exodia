@@ -7,7 +7,7 @@ import {
 } from "../interaction/interaction-contracts.js";
 import { normalizeSchedulingConfig } from "../scheduling/scheduling-service.js";
 import { normalizeAgentRuntimeConfig } from "../agent-runtime/agent-runtime-contracts.js";
-import { normalizeMemoryMcpConfig, normalizeSqlDbMcpConfig } from "./adapter-config.js";
+import { normalizeAtlassianConfig, normalizeMemoryMcpConfig, normalizeSqlDbMcpConfig } from "./adapter-config.js";
 import { normalizeFollowUpConfig, normalizeUnattendedConfig } from "./unattended-config.js";
 import { defaultRetryableActions } from "../mcp/create-mcp-client.js";
 
@@ -25,7 +25,7 @@ const defaultConfig = {
         ticketSource: "config.mockTickets"
       },
       mcp: {
-        server: "atlassian_rovo_mcp",
+        server: "atlassian",
         cloudId: "",
         jql: "",
         filterId: "",
@@ -90,10 +90,9 @@ const defaultConfig = {
         existingPullRequests: []
       },
       mcp: {
-        server: "llm_bitbucket_mcp",
-        repository: "",
-        repositoryId: "",
-        project: "",
+        server: "atlassian",
+        workspaceId: "",
+        repoId: "",
         workspaceRoot: "",
         operations: {
           findOpenPullRequest: {
@@ -532,6 +531,7 @@ export async function loadConfig(configPath) {
     deprecations: collectDeprecations(parsed.adapters),
     adapters: {
       ...merged.adapters,
+      ...normalizeAtlassianConfig(merged.adapters, merged.mcpBridge),
       llmMemory: {
         ...merged.adapters.llmMemory,
         mcp: normalizeMemoryMcpConfig(merged.adapters.llmMemory?.mcp)

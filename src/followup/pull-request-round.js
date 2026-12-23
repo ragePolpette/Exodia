@@ -1,5 +1,5 @@
 import { isRuntimeUnavailableCode } from "../agent-runtime/runtime-diagnostics.js";
-import { isRunStoppedError, runCancelledCode } from "../agent-runtime/runtime-usage-ledger.js";
+import { isDeferredError, isRunStoppedError, runCancelledCode } from "../agent-runtime/runtime-usage-ledger.js";
 import { buildWorktreeKey } from "../memory/worktree-claim.js";
 import { redactText } from "../security/redaction.js";
 import { buildReviewFeedback } from "./pull-request-feedback.js";
@@ -27,10 +27,6 @@ export class PullRequestRound {
     this.logger = logger;
   }
 
-  spentOn(ticketKey) {
-    return this.agentRuntime.usageLedger.summary().byTicket[ticketKey]?.costUsd ?? 0;
-  }
-
   async run({ item, record, pullRequest, feedback, round, onStarted }) {
     const agent = this.executionAgent;
     const ticket = {
@@ -50,9 +46,10 @@ export class PullRequestRound {
       return outcome("needs_human", `path policy denies all changes: no allowedPathPrefixesByRepo entry for ${ticket.repoTarget}`);
     }
 
-    const spentBefore = this.spentOn(ticket.key);
+    const countPaidCalls = () => this.agentRuntime.usageLedger.countPaidCalls(ticket.key);
+    const paidBefore = countPaidCalls();
     // A round that was paid for counts, whatever stopped it; otherwise it could be repeated without end.
-    const postponedStatus = () => (this.spentOn(ticket.key) > spentBefore ? "retry" : "deferred");
+    const postponedStatus = () => (countPaidCalls() > paidBefore ? "retry" : "deferred");
     let claim = null;
     let checkout = null;
     let started = false;
@@ -91,7 +88,7 @@ export class PullRequestRound {
       pushed = result.status === "updated";
       return result.status === "deferred" ? { ...result, status: postponedStatus() } : result;
     } catch (error) {
-      if (isRunStoppedError(error)) {
+      if (isDeferredError(error)) {
         // Exodia being switched off is no fault of the round and cannot repeat itself on its own.
         const status = error.code === runCancelledCode ? "deferred" : postponedStatus();
         return outcome(status, error.message, { reasonCode: error.code });
@@ -133,7 +130,8 @@ export class PullRequestRound {
       commitSha,
       startSha,
       allowedPaths: this.executionAgent.resolveAllowedCommitPaths(ticket),
-      resume
+      resume,
+      hasPullRequest: true
     });
   }
 
@@ -148,7 +146,7 @@ export class PullRequestRound {
         .slice(0, maxFailedSteps)
         .map((step) => ({ step: step.step, log: redactText(step.log, this.config.security?.redaction) }));
     } catch (error) {
-      if (isRunStoppedError(error)) {
+      if (isRunStoppedError(error) || error.code === "MCP_SIGN_IN_REQUIRED") {
         throw error;
       }
       this.logger.warn("Build output is not available, continuing with the build status", { error: error.message });

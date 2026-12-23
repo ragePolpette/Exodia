@@ -2,7 +2,8 @@ import { existsSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { looksLikeAccount } from "../interaction/interaction-contracts.js";
+import { looksLikeAccount, looksLikeAccountId } from "../interaction/interaction-contracts.js";
+import { assertRemoteRepository } from "../mcp/git-worktree.js";
 import { runGit } from "../process/run-git.js";
 import { fail, pass, warn } from "./check-result.js";
 
@@ -62,8 +63,25 @@ export async function checkWorkspace(config, { repositoryRoot = exodiaRepository
     const detail = `${workspaceRoot} has ${changes.split("\n").length} uncommitted change(s)`;
     return real ? fail("workspace", `${detail}; real execution refuses a dirty worktree`) : warn("workspace", detail);
   }
-  return pass("workspace", `${workspaceRoot} is a clean git worktree`);
+  const remoteProblem = await findRemoteProblem(config, workspaceRoot);
+  return remoteProblem ? report("workspace", remoteProblem) : pass("workspace", `${workspaceRoot} is a clean git worktree`);
 }
+
+/** The same check as before every push, but before anything was paid for. */
+async function findRemoteProblem({ adapters = {} }, workspaceRoot) {
+  const { workspaceId, repoId, allowedRemoteHosts } = adapters.bitbucket?.mcp ?? {};
+  if (adapters.bitbucket?.kind !== "mcp" || !workspaceId || !repoId) {
+    return "";
+  }
+  try {
+    await assertRemoteRepository(workspaceRoot, { workspaceId, repoId, allowedHosts: allowedRemoteHosts });
+    return "";
+  } catch (error) {
+    return error.message.split("\n")[0];
+  }
+}
+
+const slackIdPattern = /^[UW][A-Z0-9]{6,}$/;
 
 export function checkExecutionPolicies(config = {}) {
   if (!requestsRealExecution(config)) {
@@ -74,7 +92,10 @@ export function checkExecutionPolicies(config = {}) {
   const isEmpty = (value) => !Array.isArray(value) || value.length === 0;
   const pathPrefixes = Object.values(verification.allowedPathPrefixesByRepo ?? {});
   const needsResponders = interaction.enabled || (workflow.humanApprovalPolicy ?? "skip") !== "skip";
-  const hasNames = (value) => !isEmpty(value) && !value.every(looksLikeAccount);
+  const namesInsteadOfIds = (followUp.allowedReviewers ?? []).filter((entry) => !looksLikeAccountId(entry));
+  const namedResponders = (interaction.allowedResponders ?? []).filter(
+    (entry) => !looksLikeAccount(entry) && !slackIdPattern.test(entry)
+  );
   const problems = [
     adapters.bitbucket?.kind !== "mcp" && 'adapters.bitbucket.kind must be "mcp"',
     execution.trustLevel !== "mcp-write" && 'execution.trustLevel must be "mcp-write"',
@@ -88,12 +109,12 @@ export function checkExecutionPolicies(config = {}) {
     isEmpty(execution.allowedRepositories) && "execution.allowedRepositories is empty, any repository is accepted",
     isEmpty(execution.allowedBaseBranches) && "execution.allowedBaseBranches is empty, any base branch is accepted",
     needsResponders && isEmpty(interaction.allowedResponders) && "interaction.allowedResponders is empty, no human answer will be accepted",
+    needsResponders && namedResponders.length > 0 &&
+      `interaction.allowedResponders contains ${namedResponders.length} value(s) that are no account id or email address: in a ticket nobody is recognized by name`,
     followUp.enabled && isEmpty(followUp.allowedReviewers) &&
-      "followUp.allowedReviewers is empty, review comments will be ignored (use account ids; display names only if the Bitbucket server sends nothing else)",
-    needsResponders && hasNames(interaction.allowedResponders) &&
-      "interaction.allowedResponders holds a display name (neither an email address nor an account id): where the source sends no account, anybody can take that name and approve work",
-    followUp.enabled && hasNames(followUp.allowedReviewers) &&
-      "followUp.allowedReviewers holds a display name: while the Bitbucket server sends no account ids, anybody who can comment on a pull request can take that name and give Exodia work",
+      "followUp.allowedReviewers is empty, review comments will be ignored (list the Atlassian account ids of the reviewers)",
+    followUp.enabled && namesInsteadOfIds.length > 0 &&
+      `followUp.allowedReviewers contains ${namesInsteadOfIds.length} value(s) that are no account id or uuid: names and email addresses are never accepted there`,
     !agentRuntime.budget?.maxUsdPerRun && "agentRuntime.budget.maxUsdPerRun is 0, spending is not limited"
   ].filter(Boolean);
 

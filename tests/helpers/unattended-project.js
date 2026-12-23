@@ -8,10 +8,12 @@ import { CycleStore } from "../../src/orchestration/cycle-store.js";
 import { runCycle } from "../../src/orchestration/run-cycle.js";
 import { WorkItemStore } from "../../src/orchestration/work-item-store.js";
 import { createFakeClaude, git, phaseOutputs } from "./fake-claude.js";
+import { page, pipeline, startFakeAtlassian } from "./fake-atlassian.js";
 import { envelopes, startFakeMcpServer } from "./fake-mcp-server.js";
 
 const bridgeScript = fileURLToPath(new URL("../../src/mcp/run-bridge.js", import.meta.url));
 export const reviewer = "Reviewer One";
+export const reviewerId = "712020:00000000-0000-4000-8000-000000000001";
 
 export function writesSum(body, extras = {}) {
   return {
@@ -23,54 +25,90 @@ export function writesSum(body, extras = {}) {
   };
 }
 
-/** The pull request tools of llm-bitbucket-mcp, with the response shapes of the real server. */
-function createBitbucketTools(state) {
-  const find = ({ pr_id: id }) => state.pullRequests.find((entry) => entry.id === id);
-  return {
-    find_open_pull_request: ({ source_branch: branch }) => {
-      const match = state.pullRequests.find((entry) => entry.state === "OPEN" && entry.source_branch === branch);
-      return envelopes.json({ found: Boolean(match), pull_request: match ?? null });
-    },
-    create_pull_request: (args) => {
+const webRepository = { uuid: "{web}", full_name: "acme/web" };
+const describeUser = (name, accountId) => ({ display_name: name, account_id: accountId });
+
+/** The Bitbucket tools of the Atlassian server, on top of a state that is easy to write in a test. */
+function createBitbucketTools(state, origin) {
+  const findHead = (branch) => git(origin, "rev-parse", `refs/heads/${branch}`);
+  const describe = async (entry) => ({
+    id: entry.id,
+    title: entry.title,
+    description: entry.description,
+    state: entry.state,
+    source: { branch: { name: entry.source_branch }, commit: { hash: await findHead(entry.source_branch) }, repository: webRepository },
+    destination: { branch: { name: entry.destination_branch }, repository: webRepository },
+    links: { html: { href: entry.link } }
+  });
+  // `state.refused` names tools that answer with an HTTP status, from the call after `after` on.
+  const refusable = (tools) =>
+    Object.fromEntries(
+      Object.entries(tools).map(([name, run]) => [
+        name,
+        async (args) => {
+          const rule = state.refused[name];
+          if (rule && (rule.calls = (rule.calls ?? 0) + 1) > (rule.after ?? 0)) {
+            return envelopes.jsonError("refused by the test", rule.status);
+          }
+          return run(args);
+        }
+      ])
+    );
+  const find = ({ prId }) => state.pullRequests.find((entry) => entry.id === prId);
+  return refusable({
+    listBitbucketRepoPullRequests: async ({ state: wanted }) =>
+      page(await Promise.all(state.pullRequests.filter((entry) => entry.state === wanted).map(describe))),
+    createBitbucketRepoPullRequest: async (args) => {
       if (state.pullRequestsDown) {
-        throw new Error("503 upstream");
+        return envelopes.jsonError("upstream is down", 503);
       }
-      const pullRequest = {
-        id: 41 + state.pullRequests.length,
+      const id = 41 + state.pullRequests.length;
+      const created = {
+        id,
         title: args.title,
         description: args.description,
         state: "OPEN",
-        author: "Exodia Bot",
-        source_branch: args.source_branch,
-        destination_branch: args.destination_branch ?? "main",
-        link: `https://bitbucket.example.invalid/acme/web/pull-requests/${41 + state.pullRequests.length}`
+        source_branch: args.sourceBranch,
+        destination_branch: args.targetBranch,
+        link: `https://bitbucket.example.invalid/acme/web/pull-requests/${id}`
       };
-      state.pullRequests.push(pullRequest);
-      return envelopes.json({ success: true, ...pullRequest });
+      state.pullRequests.push(created);
+      return envelopes.json(await describe(created));
     },
-    get_pull_request: (args) => envelopes.json(find(args)),
-    get_pull_request_comments: ({ pr_id: id }) => {
-      const comments = state.comments.filter((comment) => comment.pullRequestId === id);
-      return envelopes.json({ count: comments.length, truncated: false, comments });
+    getBitbucketRepoPullRequest: async (args) => envelopes.json(await describe(find(args))),
+    listBitbucketRepoPullRequestComments: ({ prId }) =>
+      page(
+        state.comments
+          .filter((entry) => entry.pullRequestId === prId)
+          .map((entry) => ({
+            id: entry.id,
+            content: { raw: entry.content },
+            user: describeUser(entry.author, entry.accountId),
+            created_on: entry.created_on,
+            ...(entry.parent_id ? { parent: { id: entry.parent_id } } : {})
+          }))
+      ),
+    listBitbucketRepoPipelines: async () => {
+      const [open] = state.pullRequests;
+      return page(
+        await Promise.all(state.pipelines.map(async (entry) => pipeline({ commit: await findHead(open.source_branch), ...entry })))
+      );
     },
-    get_pull_request_statuses: () =>
-      envelopes.json({ count: state.statuses.length, truncated: false, statuses: state.statuses }),
-    get_pull_request_pipeline_failure_output: () =>
-      envelopes.json({
-        failure_count: 1,
-        failures: [
-          { pipeline: { build_number: 7, commit_hash: "abc" }, failures: [{ step: { name: "test" }, log: state.buildLog }] }
-        ]
-      }),
-    reply_to_pull_request_comment: ({ pr_id: id, parent_id: parentId, content }) => {
+    listBitbucketRepoPipelineSteps: () =>
+      page([
+        { uuid: "{step-1}", name: "install", state: { name: "COMPLETED", result: { name: "SUCCESSFUL" } } },
+        { uuid: "{step-2}", name: "test", state: { name: "COMPLETED", result: { name: "FAILED" } } }
+      ]),
+    getBitbucketRepoPipelineStepLog: () => ({ content: [{ type: "text", text: state.buildLog }] }),
+    addBitbucketRepoPullRequestComment: ({ prId, parentCommentId, content }) => {
       if (state.repliesDisabled) {
         return envelopes.jsonError("tool disabled", 403);
       }
-      const reply = { id: 900 + state.comments.length, pullRequestId: id, author: "Exodia Bot", content, parent_id: parentId };
+      const reply = { id: 900 + state.comments.length, pullRequestId: prId, author: "Exodia Bot", accountId: "exodia-bot", content, parent_id: parentCommentId };
       state.comments.push(reply);
-      return envelopes.json({ success: true, comment_id: reply.id, parent_id: parentId, link: "" });
+      return envelopes.json({ id: reply.id, content: { raw: content } });
     }
-  };
+  });
 }
 
 function createMemoryTools(state) {
@@ -107,13 +145,13 @@ function createMemoryTools(state) {
 }
 
 /**
- * A complete installation: bare origin, target worktree, fake Claude CLI, and fake Bitbucket and
+ * A complete installation: bare origin, target worktree, fake Claude CLI, and fake Atlassian and
  * llm-memory servers reached through the real bridge process. Real execution unless `overrides`
  * says otherwise.
  */
-export async function createUnattendedProject(t, { scenario = {}, tickets, overrides = {} } = {}) {
+export async function createUnattendedProject(t, { scenario = {}, tickets, overrides = {}, atlassianOptions, registryLines = [] } = {}) {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "exodia-unattended-")));
-  const origin = path.join(root, "origin.git");
+  const origin = path.join(root, "acme", "web.git");
   const worktree = path.join(root, "worktree");
   await git(root, "init", "-q", "--bare", "-b", "main", origin);
   await git(root, "clone", "-q", "-c", "core.autocrlf=false", origin, worktree);
@@ -129,7 +167,8 @@ export async function createUnattendedProject(t, { scenario = {}, tickets, overr
   const state = {
     pullRequests: [],
     comments: [],
-    statuses: [],
+    pipelines: [],
+    refused: {},
     buildLog: "AssertionError: 5 !== 6",
     repliesDisabled: false,
     memoryDown: false,
@@ -137,12 +176,17 @@ export async function createUnattendedProject(t, { scenario = {}, tickets, overr
     episodes: 0,
     claims: new Map()
   };
-  const server = await startFakeMcpServer({ ...createBitbucketTools(state), ...createMemoryTools(state) });
+  const server = await startFakeMcpServer(createMemoryTools(state));
   t.after(() => server.close());
+  const atlassian = await startFakeAtlassian(createBitbucketTools(state, origin), atlassianOptions);
+  t.after(() => atlassian.close());
   const registryFile = path.join(root, "registry.toml");
   await writeFile(
     registryFile,
-    ["llm-bitbucket-mcp", "llm-memory"].map((name) => `[mcp_servers.${name}]\nurl = "${server.url}"\n`).join("\n")
+    [
+      `[mcp_servers.llm-memory]\nurl = "${server.url}"\n`,
+      [`[mcp_servers.atlassian]\nurl = "${atlassian.url}"`, ...registryLines, ""].join("\n")
+    ].join("\n")
   );
 
   const claude = await createFakeClaude({ phases: writesSum("a + b"), ...scenario });
@@ -160,7 +204,7 @@ export async function createUnattendedProject(t, { scenario = {}, tickets, overr
       llmMemory: { kind: "mcp", mcp: { server: "llm-memory", projectId: "exodia" } },
       bitbucket: {
         kind: "mcp",
-        mcp: { server: "llm-bitbucket-mcp", repository: "web", workspaceRoot: worktree }
+        mcp: { server: "atlassian", workspaceId: "acme", repoId: "web", workspaceRoot: worktree, allowedRemoteHosts: ["local"] }
       }
     },
     agentRuntime: {
@@ -185,7 +229,7 @@ export async function createUnattendedProject(t, { scenario = {}, tickets, overr
       sensitiveScan: { enabled: false }
     },
     workflow: { enabled: true, stateFile: "./data/workflow.json", humanApprovalPolicy: "skip" },
-    interaction: { enabled: false, storeFile: "./data/interactions.json", allowedResponders: [reviewer] },
+    interaction: { enabled: false, storeFile: "./data/interactions.json", allowedResponders: [reviewerId] },
     targeting: {
       rules: [
         { target: "public-app", repoTarget: "public-web", area: "math", inScope: true, feasibility: "feasible", projectKeys: ["WEB"] }
@@ -215,14 +259,15 @@ export async function createUnattendedProject(t, { scenario = {}, tickets, overr
     config: loaded,
     state,
     server,
+    atlassian,
     claude,
     events,
     workItems: new WorkItemStore(loaded.unattended.workItemsFile),
     cycles: new CycleStore(loaded.unattended.cyclesFile),
     cycle: (options = {}) =>
       runCycle({ config: loaded, emit: (event, fields) => events.push({ event, ...fields }), ...options }),
-    comment(id, content, author = reviewer) {
-      state.comments.push({ id, pullRequestId: 41, author, content, created_on: "2030-01-01T00:00:00Z", parent_id: null });
+    comment(id, content, accountId = reviewerId, author = reviewer) {
+      state.comments.push({ id, pullRequestId: 41, author, accountId, content, created_on: "2030-01-01T00:00:00Z", parent_id: null });
     },
     /** Makes the time until the next attempt pass. */
     async elapse(key = "WEB-1") {

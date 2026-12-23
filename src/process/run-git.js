@@ -10,7 +10,7 @@ const maxBuffer = 50 * 1024 * 1024;
 const noHooks = path.join(import.meta.dirname, "no-git-hooks");
 
 // Keys of Exodia's own services. Git needs the rest of the environment for its credential helpers.
-const serviceKeyPattern = /^(?:MCP_|EXODIA_|ANTHROPIC_|OPENAI_|OPENROUTER_|CLAUDE_CODE_)/i;
+const serviceKeyPattern = /^(?:MCP_|ATLASSIAN_|EXODIA_|ANTHROPIC_|OPENAI_|OPENROUTER_|CLAUDE_CODE_)/i;
 
 const withheldNames = new Set();
 

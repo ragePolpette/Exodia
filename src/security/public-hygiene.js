@@ -9,8 +9,8 @@ const STANDARD_EXAMPLE_FIELD_POLICIES = [
   { path: "adapters.llmSqlDb.mcp.targets.prod.targetId", allowedLiterals: [""], allowedPrefixes: ["your-"] },
   { path: "adapters.llmSqlDb.mcp.targets.dev.targetId", allowedLiterals: [""], allowedPrefixes: ["your-"] },
   { path: "adapters.llmSqlDb.mcp.operations.recordRun.targetId", allowedLiterals: [""], allowedPrefixes: ["your-"] },
-  { path: "adapters.bitbucket.mcp.repository", allowedLiterals: [""], allowedPrefixes: ["your-"] },
-  { path: "adapters.bitbucket.mcp.project", allowedLiterals: [""], allowedLiteralsCaseSensitive: ["YOUR_PROJECT"] },
+  { path: "adapters.bitbucket.mcp.workspaceId", allowedLiterals: [""], allowedPrefixes: ["your-"] },
+  { path: "adapters.bitbucket.mcp.repoId", allowedLiterals: [""], allowedPrefixes: ["your-"] },
   { path: "adapters.bitbucket.mcp.workspaceRoot", allowedLiterals: [""], allowedPrefixes: ["C:\\path\\to\\your\\workspace"] },
   { path: "execution.baseBranch", allowedLiterals: ["main", ""] },
   { path: "execution.workspaceRoot", allowedLiterals: [""], allowedPrefixes: ["C:\\path\\to\\your\\workspace"] }

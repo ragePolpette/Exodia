@@ -7,7 +7,7 @@ on:
     branches: [main]
 
 jobs:
-  test:
+  platforms:
     strategy:
       fail-fast: false
       matrix:
@@ -25,3 +25,13 @@ jobs:
       - run: npm test
       # The whole unattended loop with a scripted agent: no credentials, no cost.
       - run: npm run demo
+
+  # The protected branch requires a check with this name. It is green only when every system is.
+  test:
+    if: always()
+    needs: platforms
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "$RESULT" = success
+        env:
+          RESULT: ${{ needs.platforms.result }}

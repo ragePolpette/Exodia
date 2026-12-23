@@ -1,0 +1,15 @@
+# Nothing goes into the images unless it is named here: no config/local, no data, no credentials.
+*
+!package.json
+!package-lock.json
+!EXODIA.md.example
+!config
+config/*
+!config/codex.mcp.reference.toml
+!demo
+!src
+!deploy
+deploy/*
+!deploy/container
+deploy/container/*
+!deploy/container/*.js

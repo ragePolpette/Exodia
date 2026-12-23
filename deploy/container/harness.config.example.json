@@ -1,0 +1,126 @@
+{
+  "agentRuntime": {
+    "enabled": true,
+    "provider": "claude-code",
+    "workspaceRoot": "/work",
+    "budget": {
+      "maxUsdPerRun": 5
+    },
+    "providers": {
+      "claude-code": {
+        "model": "sonnet",
+        "maxBudgetUsd": 2,
+        "envPassthrough": [
+          "HTTPS_PROXY",
+          "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+          "DISABLE_AUTOUPDATER"
+        ]
+      }
+    }
+  },
+  "adapters": {
+    "jira": {
+      "kind": "mcp",
+      "mcp": {
+        "server": "atlassian",
+        "cloudId": "your-site.atlassian.net",
+        "jql": "project = SHOP AND labels = exodia AND statusCategory != Done ORDER BY priority DESC"
+      }
+    },
+    "bitbucket": {
+      "kind": "mcp",
+      "mcp": {
+        "server": "atlassian",
+        "workspaceId": "your-workspace",
+        "repoId": "shop",
+        "workspaceRoot": "/work"
+      }
+    }
+  },
+  "mcpBridge": {
+    "mode": "external",
+    "command": "node",
+    "args": [
+      "/app/src/mcp/run-bridge.js",
+      "--registry",
+      "/app/config/codex.mcp.reference.toml"
+    ],
+    "timeoutMs": 90000,
+    "envPassthrough": [
+      "ATLASSIAN_EMAIL",
+      "ATLASSIAN_API_TOKEN",
+      "BITBUCKET_GIT_USER",
+      "BITBUCKET_GIT_TOKEN",
+      "HTTPS_PROXY",
+      "NODE_USE_ENV_PROXY",
+      "NODE_NO_WARNINGS"
+    ]
+  },
+  "targeting": {
+    "rules": [
+      {
+        "target": "shop",
+        "repoTarget": "shop",
+        "projectKeys": [
+          "SHOP"
+        ],
+        "feasibility": "feasible"
+      }
+    ]
+  },
+  "execution": {
+    "dryRun": true,
+    "trustLevel": "mcp-readonly",
+    "allowRealPrs": false,
+    "baseBranch": "main",
+    "allowedRepositories": [
+      "shop"
+    ],
+    "allowedBaseBranches": [
+      "main"
+    ],
+    "workspaceRoot": "/work"
+  },
+  "verification": {
+    "allowedPathPrefixesByRepo": {
+      "shop": [
+        "src",
+        "test"
+      ]
+    },
+    "allowedCommandPrefixes": [
+      [
+        "npm",
+        "test"
+      ]
+    ],
+    "preflightCommands": [
+      {
+        "label": "unit tests",
+        "command": "npm",
+        "args": [
+          "test"
+        ]
+      }
+    ]
+  },
+  "workflow": {
+    "humanApprovalPolicy": "skip"
+  },
+  "followUp": {
+    "allowedReviewers": [
+      "your-reviewer-account-id"
+    ]
+  },
+  "unattended": {
+    "intervalMinutes": 15,
+    "maxOpenPullRequests": 3,
+    "maxTicketsPerCycle": 1
+  },
+  "logging": {
+    "includeTimestamp": true,
+    "file": {
+      "enabled": true
+    }
+  }
+}

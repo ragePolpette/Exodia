@@ -1,3 +1,5 @@
+import { formatMemoryUsed } from "../memory/memory-recall.js";
+import { renderRuntimeUsageLines } from "../reporting/render-runtime-usage.js";
 import { redactText } from "../security/redaction.js";
 
 export function renderExecutionReport(summary) {
@@ -8,7 +10,7 @@ export function renderExecutionReport(summary) {
     `Dry run: ${summary.dryRun}`,
     `Execution trust: ${summary.executionTrustLevel ?? "n/a"}`,
     `Run id: ${summary.runId || "n/a"}`,
-    `Adapters: jira=${summary.adapterKinds.jira}, llmContext=${summary.adapterKinds.llmContext}, llmMemory=${summary.adapterKinds.llmMemory}, llmSqlDb=${summary.adapterKinds.llmSqlDb}, bitbucket=${summary.adapterKinds.bitbucket}`,
+    `Adapters: jira=${summary.adapterKinds.jira}, llmMemory=${summary.adapterKinds.llmMemory}, llmSqlDb=${summary.adapterKinds.llmSqlDb}, bitbucket=${summary.adapterKinds.bitbucket}`,
     `Tickets triaged: ${summary.triage.length}`,
     `Interactions: pending=${summary.interactionStats?.pending ?? 0} resolved=${summary.interactionStats?.resolved ?? 0}`,
     `Verification results: ${summary.verification.length}`,
@@ -48,6 +50,8 @@ export function renderExecutionReport(summary) {
     lines.push(`- ${status}: ${count}`);
   }
 
+  lines.push(...renderRuntimeUsageLines(summary.runtimeUsage));
+
   lines.push("Verification:");
 
   if (summary.verification.length === 0) {
@@ -85,6 +89,9 @@ export function renderExecutionReport(summary) {
     }
     if (item.pullRequestUrl) {
       lines.push(`  pr: ${redactText(item.pullRequestUrl, redaction)}`);
+    }
+    if ((item.memoryUsed ?? []).length > 0) {
+      lines.push(`  ${redactText(formatMemoryUsed(item.memoryUsed), redaction)}`);
     }
     if (item.diffStat) {
       lines.push("  diff stat:");

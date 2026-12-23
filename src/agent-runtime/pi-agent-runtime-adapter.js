@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { AgentRuntimeAdapter } from "./agent-runtime-adapter.js";
 import { AgentRuntimeInvocationError, buildRuntimeDiagnostics } from "./runtime-diagnostics.js";
 import { buildRuntimeProcessEnv, resolveRuntimeWorkingDirectory } from "./runtime-process-policy.js";
+import { terminateProcessTree } from "../process/process-tree.js";
 import { UNTRUSTED_INPUT_INSTRUCTION, wrapUntrustedPayload } from "./untrusted-input.js";
 
 export function buildPiRpcArgs(providerConfig = {}) {
@@ -170,7 +171,7 @@ function parseJsonlBuffer(buffer, onRecord) {
   return rest;
 }
 
-export function runPiRpcCommand({ command, args, cwd, env, prompt, timeoutMs, provider = "pi", phase = "", model = "" }) {
+export function runPiRpcCommand({ command, args, cwd, env, prompt, timeoutMs, signal, childRegistry, provider = "pi", phase = "", model = "" }) {
   return new Promise((resolve, reject) => {
     const startedAt = new Date().toISOString();
     const child = spawn(command, args, {
@@ -179,6 +180,7 @@ export function runPiRpcCommand({ command, args, cwd, env, prompt, timeoutMs, pr
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"]
     });
+    childRegistry?.track(child);
 
     const stderrChunks = [];
     let stdoutBuffer = "";
@@ -214,9 +216,16 @@ export function runPiRpcCommand({ command, args, cwd, env, prompt, timeoutMs, pr
       if (timeoutHandle) {
         clearTimeout(timeoutHandle);
       }
+      signal?.removeEventListener("abort", terminateChild);
       child.kill();
       callback(value);
     };
+
+    // After an abort the "close" event settles the call, so the child no longer writes to the worktree.
+    function terminateChild() {
+      terminateProcessTree(child);
+    }
+    signal?.addEventListener("abort", terminateChild, { once: true });
 
     const resolveOnce = finalize(resolve);
     const rejectOnce = finalize(reject);
@@ -319,6 +328,8 @@ export class PiAgentRuntimeAdapter extends AgentRuntimeAdapter {
       }),
       prompt,
       timeoutMs: providerConfig.timeoutMs ?? 300000,
+      signal: this.abortSignal,
+      childRegistry: this.childRegistry,
       provider: this.provider,
       phase,
       model: this.model

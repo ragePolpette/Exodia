@@ -148,24 +148,55 @@ export function normalizeAllowedResponders(value) {
   return normalizeStringArray(value).map((entry) => entry.toLowerCase());
 }
 
+const emailPattern = /^[^\s@]+@[^\s@]+$/;
+// Account ids and uuids are long, or begin with a number and a colon, and contain digits.
+const accountIdPattern = /^(?=.*\d)(?:\d+:[0-9a-f-]{8,}|[\w:{}-]{20,})$/i;
+
+export function looksLikeAccountId(entry) {
+  return accountIdPattern.test(entry);
+}
+
+/** Entries that can only be an email address or an account id, never the name somebody chose for display. */
+export function looksLikeAccount(entry) {
+  return emailPattern.test(entry) || looksLikeAccountId(entry);
+}
+
+/**
+ * Anybody can change the name others see. It is never accepted in a ticket. Elsewhere it is only
+ * when the source tells nothing better about the author, and never for an entry that names an
+ * account or an email address.
+ */
 export function isAuthorizedResponder(response = {}, allowedResponders = []) {
   const allowed = normalizeAllowedResponders(allowedResponders);
-  if (allowed.length === 0) {
-    return false;
+  const normalize = (value) => `${value ?? ""}`.trim().toLowerCase();
+  const accounts = [response.authorId, response.authorEmail].map(normalize).filter(Boolean);
+  if (accounts.length > 0) {
+    return accounts.some((identity) => allowed.includes(identity));
   }
 
-  return [response.authorId, response.authorEmail, response.author]
-    .map((value) => `${value ?? ""}`.trim().toLowerCase())
-    .filter(Boolean)
-    .some((identity) => allowed.includes(identity));
+  // In a ticket the name is whatever its owner typed into the profile, so it proves nothing.
+  const name = response.source === "ticket" ? "" : normalize(response.author);
+  return Boolean(name) && !looksLikeAccount(name) && allowed.includes(name);
 }
 
 export function hasValidResponseTimestamp(response = {}) {
   return !Number.isNaN(Date.parse(`${response.respondedAt ?? ""}`));
 }
 
-const explicitCommandPattern = /^\s*\/exodia\s+(approve|reject|answer)\b/i;
-const bareCommandPattern = /^\s*(approve|reject)\b/i;
+// People write the command in bold or as code, and after the name of the account that asked.
+const emphasis = "[*_~`]*";
+const mention = "(?:\\[~[^\\]\\n]+\\]|\\[@[^\\]\\n]+\\]\\([^)\\n]*\\)|@[\\w.:-]+)";
+const explicitCommandPattern = new RegExp(
+  `^\\s*${emphasis}(?:${mention}[,:]?\\s+)?${emphasis}/exodia\\s+(approve|reject|answer)(?![a-z0-9])`,
+  "i"
+);
+const bareCommandPattern = new RegExp(`^\\s*${emphasis}(approve|reject)(?![a-z0-9])`, "i");
+
+/** What follows the command, without the marks that end its emphasis. */
+function readCommandBody(value, [matched]) {
+  const rest = value.slice(matched.length);
+  return (/[*_~`]/.test(matched) ? rest.replace(/^[*_~`]+/, "") : rest).trim();
+}
 
 export function parseInteractionCommand(text) {
   const value = `${text ?? ""}`;
@@ -173,7 +204,7 @@ export function parseInteractionCommand(text) {
   if (explicit) {
     return {
       command: explicit[1].toLowerCase(),
-      body: value.slice(explicit[0].length).trim()
+      body: readCommandBody(value, explicit)
     };
   }
 
@@ -181,7 +212,7 @@ export function parseInteractionCommand(text) {
   if (bare) {
     return {
       command: bare[1].toLowerCase(),
-      body: value.slice(bare[0].length).trim()
+      body: readCommandBody(value, bare)
     };
   }
 

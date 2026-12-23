@@ -1,9 +1,14 @@
 import { loadPrompt } from "../prompts/load-prompt.js";
-import { createMemoryRecord } from "../contracts/memory-record.js";
+import { appendEpisode, createMemoryRecord } from "../contracts/memory-record.js";
+import { emptyRecall, summarizeRecall } from "../memory/memory-recall.js";
 import { buildTriageInsight } from "../memory/semantic-insights.js";
+import { extractPathHints } from "../targeting/path-hints.js";
 import { TriageService } from "../triage/triage-service.js";
 import { buildInteractionMarkers } from "../interaction/interaction-contracts.js";
 import { AgentPromptContextBuilder } from "../agent-runtime/agent-prompt-context.js";
+import { isDeferredStatus } from "../contracts/harness-contracts.js";
+import { isRuntimeUnavailableCode } from "../agent-runtime/runtime-diagnostics.js";
+import { deferredStatusOf, isRunStoppedError } from "../agent-runtime/runtime-usage-ledger.js";
 import {
   buildTargetPolicy,
   capAgentConfidence,
@@ -11,13 +16,15 @@ import {
   mostConservativeFeasibility
 } from "../targeting/target-policy.js";
 
+const phasesUsingRecall = ["analysis", "audit", "implementation"];
+
 export function isClarificationBlocker(blocker) {
   return Boolean(blocker && typeof blocker === "object" && blocker.type === "needs_clarification");
 }
 
 export class TriageAgent {
   constructor({
-    contextAdapter,
+    ticketMapper,
     ticketMemoryAdapter,
     semanticMemoryAdapter,
     sqlDbAdapter,
@@ -28,7 +35,7 @@ export class TriageAgent {
     securityConfig,
     runtimePromptConfig
   }) {
-    this.contextAdapter = contextAdapter;
+    this.ticketMapper = ticketMapper;
     this.ticketMemoryAdapter = ticketMemoryAdapter;
     this.semanticMemoryAdapter = semanticMemoryAdapter;
     this.sqlDbAdapter = sqlDbAdapter;
@@ -40,6 +47,7 @@ export class TriageAgent {
     this.promptContextBuilder = new AgentPromptContextBuilder(runtimePromptConfig ?? {});
     this.targetPolicy = buildTargetPolicy(runtimePromptConfig ?? {});
     this.service = new TriageService();
+    this.recallByTicket = new Map();
   }
 
   async preparePromptContext() {
@@ -164,13 +172,36 @@ export class TriageAgent {
     return [...new Set(missing)];
   }
 
+  getRecall(ticketKey) {
+    return this.recallByTicket.get(ticketKey) ?? emptyRecall("skipped");
+  }
+
+  async recallMemory(ticket, mapping) {
+    const consumed = phasesUsingRecall.some((phase) => this.agentRuntime?.isPhaseEnabled(phase));
+    if (!consumed || !this.semanticMemoryAdapter?.recallForTicket) {
+      return this.getRecall(ticket.key);
+    }
+
+    const recall = await this.semanticMemoryAdapter.recallForTicket(ticket, {
+      paths: extractPathHints([
+        ...(mapping.hints ?? []),
+        mapping.implementationHint,
+        ticket.summary,
+        ticket.description
+      ])
+    });
+    this.recallByTicket.set(ticket.key, recall);
+    return recall;
+  }
+
   buildAnalysisInput(ticket, mapping, existingRecord, prompt) {
     return {
       prompt,
       ticket,
       mapping,
       memory: {
-        existingRecord: existingRecord ?? null
+        existingRecord: existingRecord ?? null,
+        recall: this.getRecall(ticket.key)
       },
       humanClarifications: ticket.humanClarifications ?? [],
       missingInformation: this.collectMissingInformation(ticket, mapping)
@@ -202,6 +233,10 @@ export class TriageAgent {
 
       return analysis;
     } catch (error) {
+      if (isRunStoppedError(error)) {
+        return { deferredBy: error };
+      }
+
       this.logger?.warn("Agent runtime analysis failed", {
         ticketKey: ticket.key,
         provider: this.agentRuntime.provider,
@@ -209,11 +244,29 @@ export class TriageAgent {
       });
 
       if (this.agentRuntime.config.fallbackToHeuristics !== false) {
-        return null;
+        return isRuntimeUnavailableCode(error.code) ? { unavailable: error.code } : null;
       }
 
       throw error;
     }
+  }
+
+  buildDeferredDecision(ticket, mapping, error) {
+    return {
+      ticket_key: ticket.key,
+      project_key: ticket.projectKey,
+      product_target: mapping.productTarget ?? "unknown",
+      repo_target: mapping.repoTarget ?? "UNKNOWN",
+      status_decision: deferredStatusOf(error),
+      confidence: mapping.confidence ?? 0,
+      short_reason: `deferred to the next run: ${error.message}`,
+      implementation_hint: "",
+      branch_name: "",
+      pr_url: "",
+      last_outcome: "",
+      recheck_conditions: ticket.recheckConditions ?? [],
+      execution_eligible: false
+    };
   }
 
   applyAgentAnalysis(mapping, analysis) {
@@ -349,6 +402,7 @@ export class TriageAgent {
       const existingRecord = memoryByTicket.get(ticket.key);
       if (
         existingRecord &&
+        existingRecord.last_outcome !== "runtime_error" &&
         !this.service.hasNewTicketConditions(ticket, existingRecord) &&
         (
           existingRecord.status_decision === "feasible_low_confidence" ||
@@ -370,18 +424,25 @@ export class TriageAgent {
       const diagnostics = await this.maybeRunDiagnostics(ticket);
       const baselineMapping = this.applyHumanClarifications(
         this.applyDiagnostics(
-          await this.contextAdapter.mapTicketToCodebase(ticket),
+          this.ticketMapper.mapTicketToCodebase(ticket),
           diagnostics
         ),
         ticket
       );
+      const recall = await this.recallMemory(ticket, baselineMapping);
       const analysis = await this.analyzeTicket(
         ticket,
         baselineMapping,
         memoryByTicket.get(ticket.key),
         prompt
       );
-      const mapping = this.applyAgentAnalysis(baselineMapping, analysis);
+      if (analysis?.deferredBy) {
+        decisions.push(this.buildDeferredDecision(ticket, baselineMapping, analysis.deferredBy));
+        continue;
+      }
+
+      const { unavailable = "" } = analysis ?? {};
+      const mapping = this.applyAgentAnalysis(baselineMapping, unavailable ? null : analysis);
       let decision = this.service.evaluate(ticket, {
         prompt,
         mapping,
@@ -422,23 +483,41 @@ export class TriageAgent {
       }
 
       decision = this.interactionService?.enrichDecisionWithClarification(decision, ticket) ?? decision;
+      decision = { ...decision, memory_used: summarizeRecall(recall) };
+      if (unavailable) {
+        // Nobody read the ticket: rules alone are no finished triage, also when nothing follows it.
+        decision = {
+          ...decision,
+          runtime_failure: unavailable,
+          ...(decision.last_outcome === "triaged" ? { last_outcome: "runtime_error" } : {})
+        };
+      }
+      if (this.interactionService?.hasPlannedQuestion?.(ticket.key)) {
+        decision = { ...decision, dry_run: true };
+      }
       decisions.push(decision);
       memoryByTicket.set(ticket.key, createMemoryRecord(decision));
 
       try {
         const insight = buildTriageInsight(ticket, mapping, decision, this.securityConfig?.redaction);
         if (insight) {
-          await this.semanticMemoryAdapter?.captureTriageInsight?.(insight);
+          const note = await this.semanticMemoryAdapter?.captureTriageInsight?.(insight);
+          if (note?.id) {
+            decision.memory_episode_ids = appendEpisode(existingRecord?.memory_episode_ids, note.id);
+          }
         }
       } catch (error) {
         this.logger?.debug("Semantic memory triage capture skipped", {
           ticketKey: ticket.key,
-          error: error.message
+          error: error.toolCode ?? error.message
         });
       }
     }
 
-    await this.ticketMemoryAdapter.upsertRecords(decisions);
+    // Deferred tickets were not judged: remembering them would change how the next run treats them.
+    await this.ticketMemoryAdapter.upsertRecords(
+      decisions.filter((decision) => !isDeferredStatus(decision.status_decision))
+    );
 
     return decisions;
   }

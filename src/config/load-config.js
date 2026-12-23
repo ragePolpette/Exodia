@@ -7,6 +7,9 @@ import {
 } from "../interaction/interaction-contracts.js";
 import { normalizeSchedulingConfig } from "../scheduling/scheduling-service.js";
 import { normalizeAgentRuntimeConfig } from "../agent-runtime/agent-runtime-contracts.js";
+import { normalizeAtlassianConfig, normalizeMemoryMcpConfig, normalizeSqlDbMcpConfig } from "./adapter-config.js";
+import { normalizeFollowUpConfig, normalizeUnattendedConfig } from "./unattended-config.js";
+import { defaultRetryableActions } from "../mcp/create-mcp-client.js";
 
 const defaultConfig = {
   mode: "triage-and-execution",
@@ -22,22 +25,12 @@ const defaultConfig = {
         ticketSource: "config.mockTickets"
       },
       mcp: {
-        server: "atlassian_rovo_mcp",
+        server: "atlassian",
         cloudId: "",
         jql: "",
         filterId: "",
         maxResults: 50,
         responseContentFormat: "markdown"
-      }
-    },
-    llmContext: {
-      kind: "mock",
-      mock: {
-        mappingSource: "ticket.contextMapping"
-      },
-      mcp: {
-        server: "llm_context",
-        workspaceRoot: ""
       }
     },
     llmMemory: {
@@ -46,8 +39,20 @@ const defaultConfig = {
         backend: "file"
       },
       mcp: {
-        server: "llm_memory",
-        namespace: "exodia"
+        server: "llm-memory",
+        agentId: "exodia",
+        autoCreateProject: true,
+        recall: {
+          enabled: true,
+          limit: 6,
+          budgetChars: 6000,
+          minSimilarity: 0
+        },
+        claims: {
+          enabled: true,
+          ttlMinutes: 120
+        },
+        fallbackToMockOnError: true
       }
     },
     llmSqlDb: {
@@ -56,34 +61,24 @@ const defaultConfig = {
         recordRuns: true
       },
       mcp: {
-        server: "llm_db_prod_mcp",
+        server: "llm-sql-db-mcp",
         enabled: false,
         defaultDatabase: "prod",
-        namespace: "exodia",
-        topology: "unified",
-        operations: {
-          recordRun: {
-            server: "llm_db_dev_mcp",
-            action: "recordHarnessRun",
-            enabled: false,
-            database: "dev",
-            sql: ""
-          }
-        },
         targets: {
           prod: {
-            server: "llm_db_prod_mcp",
-            database: "prod",
-            access: "read-only",
-            action: "runDiagnosticQuery",
+            targetId: "",
             maxRows: 50
           },
           dev: {
-            server: "llm_db_dev_mcp",
-            database: "dev",
-            access: "schema-and-tests",
-            action: "runDiagnosticQuery",
+            targetId: "",
             maxRows: 50
+          }
+        },
+        operations: {
+          recordRun: {
+            enabled: false,
+            targetId: "",
+            sql: ""
           }
         }
       }
@@ -95,9 +90,9 @@ const defaultConfig = {
         existingPullRequests: []
       },
       mcp: {
-        server: "llm_bitbucket_mcp",
-        repository: "",
-        project: "",
+        server: "atlassian",
+        workspaceId: "",
+        repoId: "",
         workspaceRoot: "",
         operations: {
           findOpenPullRequest: {
@@ -118,6 +113,24 @@ const defaultConfig = {
           },
           openPullRequest: {
             action: "openPullRequest"
+          },
+          getPullRequest: {
+            action: "getPullRequest"
+          },
+          listPullRequestComments: {
+            action: "listPullRequestComments"
+          },
+          listPullRequestStatuses: {
+            action: "listPullRequestStatuses"
+          },
+          getPullRequestFailureOutput: {
+            action: "getPullRequestFailureOutput"
+          },
+          replyToPullRequestComment: {
+            action: "replyToPullRequestComment"
+          },
+          checkoutPullRequestBranch: {
+            action: "checkoutPullRequestBranch"
           }
         }
       }
@@ -234,7 +247,7 @@ const defaultConfig = {
     sensitiveScan: {
       enabled: false,
       workspaceRoot: "",
-      includePaths: ["src", "tests", "config", "README.md", "package.json"],
+      includePaths: ["src", "tests", "config", "demo", "docs", "README.md", "SECURITY.md", "package.json"],
       forbiddenLiteralPatterns: [],
       forbiddenRegexPatterns: [],
       exampleFiles: []
@@ -256,16 +269,7 @@ const defaultConfig = {
     timeoutMs: 30000,
     retries: 0,
     retryDelayMs: 250,
-    retryableActions: [
-      "searchTicketsByJql",
-      "searchTicketsByFilter",
-      "listTicketComments",
-      "listThreadReplies",
-      "findOpenPullRequest",
-      "mapTicketToCodebase",
-      "listTicketMemoryRecords",
-      "runDiagnosticQuery"
-    ],
+    retryableActions: [...defaultRetryableActions],
     envPassthrough: [],
     env: {}
   },
@@ -375,95 +379,30 @@ function normalizeLegacyAdapter(name, value) {
   };
 }
 
+// Settings of removed features: the config still loads, the harness logs these notices once.
+const removedAdapters = {
+  llmContext:
+    "removed: adapters.llmContext is ignored; tickets are mapped by targeting.rules, and the target worktree is read from agentRuntime.workspaceRoot or execution.workspaceRoot"
+};
+
+function collectDeprecations(adapters) {
+  return Object.entries(removedAdapters)
+    .filter(([name]) => name in (adapters ?? {}))
+    .map(([, notice]) => notice);
+}
+
 function normalizeAdaptersConfig(adapters) {
   const normalized = {};
 
   for (const [name, value] of Object.entries(adapters ?? {})) {
+    if (name in removedAdapters) {
+      continue;
+    }
+
     normalized[name] = normalizeLegacyAdapter(name, value);
   }
 
   return normalized;
-}
-
-function normalizeSqlDbMcpConfig(config = {}, explicitConfig = {}) {
-  const hasLegacyServers = Boolean(config.prodServer || config.devServer);
-  const prodTarget = {
-    server: config.prodServer ?? config.targets?.prod?.server ?? config.server,
-    database: config.targets?.prod?.database ?? "prod",
-    access: config.targets?.prod?.access ?? "read-only"
-  };
-  const devTarget = {
-    server: config.devServer ?? config.targets?.dev?.server ?? config.server,
-    database: config.targets?.dev?.database ?? "dev",
-    access: config.targets?.dev?.access ?? "schema-and-tests"
-  };
-  const topology =
-    (hasLegacyServers
-      ? undefined
-      : config.topology) ??
-    (prodTarget.server && devTarget.server && prodTarget.server !== devTarget.server
-      ? "split"
-      : "unified");
-
-  return {
-    ...config,
-    defaultDatabase: config.defaultDatabase ?? "prod",
-    topology,
-    operations: {
-      ...config.operations,
-      recordRun: {
-        server:
-          explicitConfig.operations?.recordRun?.server ??
-          config.operations?.recordRun?.server ??
-          devTarget.server ??
-          explicitConfig.server ??
-          config.server ??
-          prodTarget.server,
-        action:
-          explicitConfig.operations?.recordRun?.action ??
-          config.operations?.recordRun?.action ??
-          "recordHarnessRun",
-        enabled:
-          explicitConfig.operations?.recordRun?.enabled ??
-          config.operations?.recordRun?.enabled ??
-          false,
-        database:
-          explicitConfig.operations?.recordRun?.database ??
-          config.operations?.recordRun?.database ??
-          devTarget.database ??
-          "dev",
-        sql:
-          explicitConfig.operations?.recordRun?.sql ??
-          config.operations?.recordRun?.sql ??
-          ""
-      }
-    },
-    targets: {
-      ...config.targets,
-      prod: {
-        ...prodTarget,
-        action:
-          explicitConfig.targets?.prod?.action ??
-          config.targets?.prod?.action ??
-          "runDiagnosticQuery",
-        maxRows:
-          explicitConfig.targets?.prod?.maxRows ??
-          config.targets?.prod?.maxRows ??
-          50
-      },
-      dev: {
-        ...devTarget,
-        action:
-          explicitConfig.targets?.dev?.action ??
-          config.targets?.dev?.action ??
-          "runDiagnosticQuery",
-        maxRows:
-          explicitConfig.targets?.dev?.maxRows ??
-          config.targets?.dev?.maxRows ??
-          50
-      }
-    }
-  };
 }
 
 function normalizeInteractionConfig(config = {}) {
@@ -542,10 +481,6 @@ export async function loadConfig(configPath) {
     ...parsed,
     adapters: normalizeAdaptersConfig(parsed.adapters)
   });
-  const normalizedSqlDbMcpConfig = normalizeSqlDbMcpConfig(
-    merged.adapters.llmSqlDb?.mcp,
-    parsed.adapters?.llmSqlDb?.mcp
-  );
   const normalizedTargetingConfig = resolveTargetingConfig(merged.targeting);
   const normalizedInteractionConfig = normalizeInteractionConfig(merged.interaction);
   const normalizedLoggingConfig = normalizeLoggingConfig(merged.logging);
@@ -590,12 +525,20 @@ export async function loadConfig(configPath) {
       ...merged.execution,
       workspaceRoot: resolveConfigRelativePath(configDirectory, merged.execution.workspaceRoot)
     },
+    followUp: normalizeFollowUpConfig(parsed.followUp, normalizedInteractionConfig),
+    unattended: normalizeUnattendedConfig(parsed.unattended, { configDirectory }),
     configPath: resolvedPath,
+    deprecations: collectDeprecations(parsed.adapters),
     adapters: {
       ...merged.adapters,
+      ...normalizeAtlassianConfig(merged.adapters, merged.mcpBridge),
+      llmMemory: {
+        ...merged.adapters.llmMemory,
+        mcp: normalizeMemoryMcpConfig(merged.adapters.llmMemory?.mcp)
+      },
       llmSqlDb: {
         ...merged.adapters.llmSqlDb,
-        mcp: normalizedSqlDbMcpConfig
+        mcp: normalizeSqlDbMcpConfig(merged.adapters.llmSqlDb?.mcp)
       }
     },
     memory: {

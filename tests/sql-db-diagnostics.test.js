@@ -22,11 +22,6 @@ test("triage does not require sql diagnostics when tickets do not request them",
         mock: { ticketSource: "config.mockTickets" },
         mcp: { server: "jira-official", jql: "project = GEN" }
       },
-      llmContext: {
-        kind: "mcp",
-        mock: { mappingSource: "ticket.contextMapping" },
-        mcp: { server: "llm-context", workspaceRoot: workspace }
-      },
       llmMemory: {
         kind: "mcp",
         mock: { backend: "file" },
@@ -37,30 +32,14 @@ test("triage does not require sql diagnostics when tickets do not request them",
         mock: { recordRuns: true },
         mcp: {
           server: "llm-sql-db-mcp",
-          topology: "split",
-          targets: {
-            prod: {
-              server: "llm-db-prod-mcp",
-              database: "prod",
-              access: "read-only"
-            },
-            dev: {
-              server: "llm-db-dev-mcp",
-              database: "dev",
-              access: "schema-and-tests"
-            }
-          },
-          prodServer: "llm-db-prod-mcp",
-          devServer: "llm-db-dev-mcp",
           defaultDatabase: "prod",
-          enabled: true,
-          namespace: "exodia-harness"
+          enabled: true
         }
       },
       bitbucket: {
         kind: "mock",
         mock: { workspaceRoot: workspace },
-        mcp: { server: "llm-bitbucket-mcp" }
+        mcp: { server: "atlassian" }
       }
     },
     execution: {
@@ -78,16 +57,6 @@ test("triage does not require sql diagnostics when tickets do not request them",
         "jira-official.searchTicketsByJql": {
           tickets: [{ key: "GEN-501", projectKey: "GEN", summary: "No DB needed" }]
         },
-        "llm-context.mapTicketToCodebase": {
-          repoTarget: "core-app",
-          area: "core-platform",
-          inScope: true,
-          feasibility: "feasible",
-          confidence: 0.9,
-          implementationHint: "Context mapping is enough"
-        },
-        "llm-memory.listTicketMemoryRecords": { records: [] },
-        "llm-memory.upsertTicketMemoryRecords": { records: [] },
         "llm-sql-db-mcp.recordHarnessRun": {
           runId: "diag-run",
           mode: "triage-only",
@@ -127,11 +96,6 @@ test("sql diagnostics are used on demand in triage and execution", async () => {
         mock: { ticketSource: "config.mockTickets" },
         mcp: { server: "jira-official" }
       },
-      llmContext: {
-        kind: "mock",
-        mock: { mappingSource: "ticket.contextMapping" },
-        mcp: { server: "llm-context" }
-      },
       llmMemory: {
         kind: "mock",
         mock: { backend: "file" },
@@ -142,30 +106,14 @@ test("sql diagnostics are used on demand in triage and execution", async () => {
         mock: { recordRuns: true },
         mcp: {
           server: "llm-sql-db-mcp",
-          topology: "split",
-          targets: {
-            prod: {
-              server: "llm-db-prod-mcp",
-              database: "prod",
-              access: "read-only"
-            },
-            dev: {
-              server: "llm-db-dev-mcp",
-              database: "dev",
-              access: "schema-and-tests"
-            }
-          },
-          prodServer: "llm-db-prod-mcp",
-          devServer: "llm-db-dev-mcp",
           defaultDatabase: "prod",
-          enabled: true,
-          namespace: "exodia-harness"
+          enabled: true
         }
       },
       bitbucket: {
         kind: "mock",
         mock: { workspaceRoot: workspace },
-        mcp: { server: "llm-bitbucket-mcp" }
+        mcp: { server: "atlassian" }
       }
     },
     execution: {
@@ -180,14 +128,14 @@ test("sql diagnostics are used on demand in triage and execution", async () => {
       mode: "fixture",
       fixtureFile: "",
       fixtures: {
-        "llm-db-prod-mcp.runDiagnosticQuery.triage": {
+        "llm-sql-db-mcp.runDiagnosticQuery.triage": {
           used: true,
           summary: "diagnostic evidence found",
           blockers: [],
           shouldBlock: false,
           rows: []
         },
-        "llm-db-prod-mcp.runDiagnosticQuery.execution": {
+        "llm-sql-db-mcp.runDiagnosticQuery.execution": {
           used: true,
           summary: "diagnostic evidence found",
           blockers: ["pending db validation"],

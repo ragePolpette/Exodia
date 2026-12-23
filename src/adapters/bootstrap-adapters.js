@@ -15,15 +15,15 @@ function resolveMemoryStore(config) {
   return new FileMemoryStore(config.memory.filePath);
 }
 
-export function buildAdapters({ config, logger }) {
+export function buildAdapters({ config, logger, runId = "", abortSignal = null, childRegistry = null, silent = false }) {
   const memoryStore = resolveMemoryStore(config);
   const ticketMemoryAdapter = new TicketMemoryAdapter(memoryStore);
   const needsMcpClient =
     Object.values(config.adapters).some((adapterConfig) => adapterConfig.kind === "mcp") ||
     Boolean(config.interaction?.enabled && config.interaction?.transports?.slack?.enabled);
-  const mcpClient = needsMcpClient ? createMcpClient(config.mcpBridge) : null;
+  const mcpClient = needsMcpClient ? createMcpClient({ ...config.mcpBridge, abortSignal }) : null;
   const definitions = {
-    ...buildGenericAdapters({ config, mcpClient, logger }),
+    ...buildGenericAdapters({ config, mcpClient, logger, runId, silent }),
     ...buildEnterpriseAdapters({ config, mcpClient, logger })
   };
 
@@ -37,7 +37,12 @@ export function buildAdapters({ config, logger }) {
     kinds[name] = adapterConfig.kind;
   }
 
-  const agentRuntime = buildAgentRuntime(config.agentRuntime, logger);
+  const agentRuntime = buildAgentRuntime(config.agentRuntime, logger, {
+    allowedCommandPrefixes: config.verification?.allowedCommandPrefixes,
+    fallbackWorkspaceRoot: config.execution?.workspaceRoot,
+    abortSignal,
+    childRegistry
+  });
 
   logger?.debug("Adapters bootstrapped", kinds);
   logger?.debug("Agent runtime bootstrapped", {

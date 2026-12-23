@@ -31,6 +31,7 @@ const publishReadinessDefaults = {
     "config/harness.config.example.json",
     "config/harness.config.mcp.example.json",
     "config/harness.config.real.example.json",
+    "config/harness.config.claude-code.example.json",
     "config/harness.config.triage.codex-local.example.json"
   ]
 };

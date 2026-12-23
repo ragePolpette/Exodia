@@ -34,6 +34,7 @@ async function createWorkspace() {
     "harness.config.example.json",
     "harness.config.mcp.example.json",
     "harness.config.real.example.json",
+    "harness.config.claude-code.example.json",
     "harness.config.triage.codex-local.example.json"
   ]) {
     await writeFile(
@@ -42,9 +43,8 @@ async function createWorkspace() {
         {
           adapters: {
             jira: { mcp: { cloudId: "your-site.atlassian.net" } },
-            llmContext: { mcp: { workspaceRoot: "C:\\path\\to\\your\\workspace" } },
-            llmMemory: { mcp: { namespace: "your-harness-namespace" } },
-            llmSqlDb: { mcp: { namespace: "your-harness-namespace" } },
+            llmMemory: { mcp: { projectId: "your-harness-project" } },
+            llmSqlDb: { mcp: { targets: { prod: { targetId: "" } } } },
             bitbucket: {
               mcp: {
                 repository: "your-repository",

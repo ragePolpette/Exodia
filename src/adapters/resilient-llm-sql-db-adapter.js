@@ -31,7 +31,15 @@ export class ResilientLlmSqlDbAdapter {
         error: error.message
       });
 
-      return this.fallbackAdapter.runDiagnosticQuery(request);
+      // The mock would answer "executed": a query that did not run must not look like evidence.
+      return {
+        used: false,
+        source: "fallback",
+        database: request?.database ?? "",
+        rows: [],
+        blockers: [],
+        summary: ""
+      };
     }
   }
 }

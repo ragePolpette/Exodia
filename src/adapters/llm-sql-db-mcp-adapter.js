@@ -15,7 +15,7 @@ export class McpLlmSqlDbAdapter {
     }
 
     const operation = this.options.operations?.recordRun ?? {};
-    if (operation.enabled === false || !operation.sql) {
+    if (operation.enabled !== true || !operation.sql || !operation.targetId) {
       return {
         runId: `disabled-${Date.now()}`,
         mode: summary.mode,
@@ -27,22 +27,18 @@ export class McpLlmSqlDbAdapter {
     const runId = `exodia-run-${Date.now()}`;
 
     return this.client.request({
-      server: this.resolveRecordRunServer(),
-      action: operation.action ?? "recordHarnessRun",
+      server: this.options.server,
+      action: "recordHarnessRun",
       payload: {
-        namespace: this.options.namespace ?? "exodia",
-        database: operation.database ?? "dev",
+        targetId: operation.targetId,
         sql: operation.sql,
         runId,
         mode: summary.mode,
-        dryRun: summary.dryRun,
-        ticketCount: summary.ticketCount,
         parameters: {
           runId,
           mode: summary.mode,
           dryRun: summary.dryRun,
           ticketCount: summary.ticketCount,
-          namespace: this.options.namespace ?? "exodia",
           recordedAt: new Date().toISOString()
         }
       }
@@ -51,24 +47,27 @@ export class McpLlmSqlDbAdapter {
 
   async runDiagnosticQuery(request) {
     const database = request.database ?? this.options.defaultDatabase ?? "prod";
-    const target = this.resolveDatabaseTarget(database);
-
     if (!this.options.enabled) {
       return {
         used: false,
         source: "mcp",
-        database: target.database,
+        database,
         rows: [],
         summary: ""
       };
     }
 
+    const target = this.options.targets?.[database];
+    if (!target) {
+      throw new Error(`Unknown SQL diagnostic database "${database}": use one of ${Object.keys(this.options.targets ?? {}).join(", ")}`);
+    }
+
     return this.client.request({
-      server: target.server,
-      action: target.action ?? "runDiagnosticQuery",
+      server: this.options.server,
+      action: "runDiagnosticQuery",
       payload: {
-        namespace: this.options.namespace ?? "exodia",
-        database: target.database,
+        database,
+        targetId: target.targetId ?? "",
         phase: request.phase,
         ticketKey: request.ticketKey,
         query: request.query ?? request.statement,
@@ -76,34 +75,5 @@ export class McpLlmSqlDbAdapter {
         maxRows: request.maxRows ?? target.maxRows
       }
     });
-  }
-
-  resolveRecordRunServer() {
-    return (
-      this.options.operations?.recordRun?.server ??
-      this.options.server ??
-      this.options.targets?.prod?.server ??
-      this.options.targets?.dev?.server
-    );
-  }
-
-  resolveDatabaseTarget(database) {
-    const configuredTarget = this.options.targets?.[database];
-    if (configuredTarget?.server) {
-      return {
-        server: configuredTarget.server,
-        database: configuredTarget.database ?? database,
-        action: configuredTarget.action,
-        maxRows: configuredTarget.maxRows
-      };
-    }
-
-    return {
-      server:
-        database === "dev"
-          ? this.options.devServer ?? this.options.server
-          : this.options.prodServer ?? this.options.server,
-      database
-    };
   }
 }

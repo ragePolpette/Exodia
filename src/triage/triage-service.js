@@ -50,7 +50,8 @@ export class TriageService {
       };
     }
 
-    if (existingRecord && !this.hasNewConditions(ticket, existingRecord, mapping)) {
+    // After a runtime failure nobody has judged the ticket yet.
+    if (existingRecord && existingRecord.last_outcome !== "runtime_error" && !this.hasNewConditions(ticket, existingRecord, mapping)) {
       if (
         existingRecord.status_decision === "not_feasible" ||
         existingRecord.last_outcome === "not_feasible"
@@ -64,7 +65,7 @@ export class TriageService {
         };
       }
 
-      if (["in_progress", "pr_opened", "implemented"].includes(existingRecord.last_outcome)) {
+      if (["in_progress", "pr_opened", "implemented", "merged", "declined"].includes(existingRecord.last_outcome)) {
         return {
           ...existingRecord,
           status_decision: "skipped_already_in_progress",

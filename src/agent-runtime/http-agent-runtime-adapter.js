@@ -1,6 +1,6 @@
 import { AgentRuntimeAdapter } from "./agent-runtime-adapter.js";
 import { UNTRUSTED_INPUT_INSTRUCTION, wrapUntrustedPayload } from "./untrusted-input.js";
-import { AgentRuntimeInvocationError, buildRuntimeDiagnostics } from "./runtime-diagnostics.js";
+import { AgentRuntimeInvocationError, buildRuntimeDiagnostics, classifyApiFailure } from "./runtime-diagnostics.js";
 
 function withTrailingSlash(value = "") {
   return value.endsWith("/") ? value : `${value}/`;
@@ -133,7 +133,7 @@ export function safeJsonParse(content) {
   }
 }
 
-export async function postJson({ url, headers, body, timeoutMs, provider = "", phase = "", model = "" }) {
+export async function postJson({ url, headers, body, timeoutMs, signal = null, provider = "", phase = "", model = "" }) {
   const controller = new AbortController();
   const timeoutHandle = setTimeout(() => controller.abort(), timeoutMs);
   const startedAt = new Date().toISOString();
@@ -143,19 +143,20 @@ export async function postJson({ url, headers, body, timeoutMs, provider = "", p
       method: "POST",
       headers,
       body: JSON.stringify(body),
-      signal: controller.signal
+      signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal
     });
     const text = await response.text();
 
     if (!response.ok) {
       const message = `agent runtime request failed with ${response.status}: ${text}`;
+      const code = classifyApiFailure(response.status, text, "AGENT_RUNTIME_HTTP_FAILED");
       throw new AgentRuntimeInvocationError(message, {
-        code: "AGENT_RUNTIME_HTTP_FAILED",
+        code,
         diagnostics: buildRuntimeDiagnostics({
           provider,
           phase,
           model,
-          code: "AGENT_RUNTIME_HTTP_FAILED",
+          code,
           message,
           timeoutMs,
           stdout: text,
@@ -262,6 +263,7 @@ export class HttpAgentRuntimeAdapter extends AgentRuntimeAdapter {
       headers: this.buildHeaders(),
       body: this.buildRequestBody(phase, input),
       timeoutMs: this.getTimeoutMs(),
+      signal: this.abortSignal,
       provider: this.provider,
       phase,
       model: this.model

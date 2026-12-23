@@ -1,0 +1,11 @@
+{
+  "name": "invoice-kit",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Small helpers to compute and print invoice amounts.",
+  "main": "src/index.js",
+  "scripts": {
+    "test": "node --test"
+  }
+}

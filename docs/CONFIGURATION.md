@@ -286,9 +286,11 @@ Under `agentRuntime.providers["claude-code"]`:
 | `verification.allowDeletedTestFiles` | `false` | `true` publishes a change that deletes a test file; the pull request then says so first. Otherwise the ticket goes to a person |
 | `verification.minConfidence` | `0.75` | below this, a ticket does not go on by itself |
 | `verification.maxCommitMessageLength`, `verification.maxPullRequestTitleLength` | `120` | longer names are refused |
-| `verification.sensitiveScan.enabled` | `false` | scan the target for secrets and forbidden text before the commit |
+| `verification.secretScan.enabled` | `true` | look for passwords and keys in the lines a change adds; a finding stops the ticket and nothing is committed |
+| `verification.secretScan.allowedValues` | `[]` | exact values that are harmless, such as the example keys in the documentation of a provider |
+| `verification.sensitiveScan.enabled` | `false` | also scan whole files of the target for forbidden text |
 
-The scan was written for this repository, so its defaults expect Exodia's own example files. To use it on another repository, set `includePaths` to your folders and `exampleFiles` to at least one file that exists there, for example `[{ "path": "package.json" }]`. `forbiddenLiteralPatterns` and `forbiddenRegexPatterns` add your own rules.
+The second scan, `sensitiveScan`, was written for this repository, so its defaults expect Exodia's own example files. To use it on another repository, set `includePaths` to your folders and `exampleFiles` to at least one file that exists there, for example `[{ "path": "package.json" }]`. `forbiddenLiteralPatterns` and `forbiddenRegexPatterns` add your own rules.
 
 ### Tickets and people
 

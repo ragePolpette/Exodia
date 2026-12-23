@@ -244,6 +244,10 @@ const defaultConfig = {
       maxFiles: 25,
       maxChangedLines: 1000
     },
+    secretScan: {
+      enabled: true,
+      allowedValues: []
+    },
     sensitiveScan: {
       enabled: false,
       workspaceRoot: "",

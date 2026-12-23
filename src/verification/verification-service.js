@@ -3,8 +3,9 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { buildRuntimeProcessEnv } from "../agent-runtime/runtime-process-policy.js";
 import { isInsidePaths, listChangedPaths, normalizeGitPath, runGit } from "../process/run-git.js";
-import { readChangedEntries } from "../process/read-change.js";
+import { readAddedLines, readChangedEntries } from "../process/read-change.js";
 import { runUntrusted } from "../process/run-untrusted.js";
+import { findSecrets } from "../security/secret-scan.js";
 import { scanWorkspace } from "../security/public-hygiene.js";
 import { createRunCancelledError } from "../agent-runtime/runtime-usage-ledger.js";
 import { reviewTests } from "./test-cases.js";
@@ -12,6 +13,7 @@ import { resolveNodeToolCommand } from "./resolve-node-tool.js";
 
 const branchNamePattern = /^[A-Za-z0-9]+(?:[/-][A-Za-z0-9]+)*$/;
 const maxQuotedOutput = 240;
+const maxNamedPlaces = 5;
 const defaultPreflightTimeoutMs = 300000;
 const defaultPreflightMaxBufferBytes = 10 * 1024 * 1024;
 // What build and test tools commonly need and what holds no secret. The rest has to be named in the config.
@@ -122,6 +124,10 @@ export class VerificationService {
         enabled: config.diffGate?.enabled ?? true,
         maxFiles: positiveNumber(config.diffGate?.maxFiles, defaultDiffGate.maxFiles),
         maxChangedLines: positiveNumber(config.diffGate?.maxChangedLines, defaultDiffGate.maxChangedLines)
+      },
+      secretScan: {
+        enabled: config.secretScan?.enabled !== false,
+        allowedValues: Array.isArray(config.secretScan?.allowedValues) ? config.secretScan.allowedValues : []
       },
       sensitiveScan: config.sensitiveScan ?? { enabled: false }
     };
@@ -367,6 +373,14 @@ export class VerificationService {
       if (deleted.length > 0 && !this.config.allowDeletedTestFiles) {
         const reason = `the change deletes tests: ${deleted.join(", ")}; a person has to decide that`;
         return { result: { ...this.buildResult(item, "blocked", reason, payload), needsHuman: true } };
+      }
+
+      const secrets = this.config.secretScan.enabled
+        ? findSecrets(await readAddedLines(workspaceRoot, prefixes), this.config.secretScan)
+        : [];
+      if (secrets.length > 0) {
+        const places = secrets.slice(0, maxNamedPlaces).map((entry) => `${entry.path}:${entry.line} (${entry.kind})`);
+        return { result: this.buildResult(item, "blocked", `secret scan failed: ${places.join(", ")}`, payload) };
       }
       return { result: null, testNotes: [...deleted.map((entry) => `${entry}: deleted`), ...weakened] };
     } catch (error) {

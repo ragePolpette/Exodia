@@ -28,6 +28,7 @@ Anybody who can write a ticket can write instructions for the agent in it. Exodi
 | Only allowlisted paths can be published; no allowlist means no change | [`policy-bypass`](../tests/policy-bypass.test.js): "path policy denies every change when the repository has no allowlist entry" |
 | A rename or a file marked as binary does not hide a change | [`git-guards`](../tests/git-guards.test.js): "a rename out of a protected place is a change of that place", "a file declared binary is still counted, and the reviewer sees its content" |
 | The ticket cannot raise the confidence or choose a repository that is not configured | [`policy-bypass`](../tests/policy-bypass.test.js): "agent analysis cannot raise confidence, upgrade feasibility or pick unknown repositories" |
+| Passwords and keys in the lines a change adds stop the ticket before anything is committed | [`secret-scan`](../tests/secret-scan.test.js): "a key that the agent writes into the code is not published, and not repeated anywhere", "a round of changes is scanned as well" |
 | Secrets with a known format are removed from the branch name, the commit and the pull request | [`git-guards`](../tests/git-guards.test.js): "a secret in the ticket or in the plan reaches neither the branch, the commit nor the pull request" |
 | All of it together, with an agent that obeys the hostile ticket | [`demo`](../tests/demo.test.js): "the scripted demo goes from a ticket to a lesson used by the next ticket" |
 
@@ -35,7 +36,7 @@ Anybody who can write a ticket can write instructions for the agent in it. Exodi
 
 - Markers reduce prompt injection. They do not prevent it.
 - An agent that has been talked into a subtle, harmful change *inside* an allowed path passes the path check. The tests, the verifier call and, above all, the person who reviews the pull request must catch it. Do not merge without reading.
-- The pull request description quotes ticket text after redaction. Redaction finds known formats, not every secret.
+- The secret scan and the redaction of the pull request description find known formats, and values that look random behind a name such as "password". They do not find every secret: one that is split, encoded or looks like a word passes.
 - The text of the ticket and the code the agent reads go to your model provider.
 - The rules in the configuration can mark a ticket as low confidence. An analysis that reads the code can clear that doubt without a person, unless `workflow.humanApprovalPolicy` is `on_low_confidence` or `always`.
 

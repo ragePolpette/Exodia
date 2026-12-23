@@ -90,6 +90,7 @@ A cycle that is killed during paid work costs its ticket an attempt too, because
    - the branch still starts from the commit Exodia prepared
    - every changed path is in the allowlist of the repository
    - the change adds or alters no symbolic link and no submodule, and deletes no test file
+   - no line that the change adds contains a password or a key
    - the diff is within the file and line limits
    - the configured commands, normally the tests, pass
    - the paths and the diff are checked again after the commands ran

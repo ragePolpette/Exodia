@@ -6,6 +6,7 @@ import { redactText } from "../security/redaction.js";
 import { buildReviewFeedback } from "./pull-request-feedback.js";
 
 const maxFailedSteps = 5;
+const maxTestNotes = 5;
 
 function outcome(status, reason, extras = {}) {
   return { status, reason, ...extras };
@@ -217,7 +218,9 @@ export class PullRequestRound {
       return outcome("needs_human", `no change was needed: ${implementation.summary || "no reason given"}`);
     }
 
-    const result = outcome("updated", implementation.summary, {
+    const { testNotes = [] } = preflight;
+    const warning = testNotes.length > 0 ? `Look at the tests: ${testNotes.slice(0, maxTestNotes).join("; ")}. ` : "";
+    const result = outcome("updated", `${warning}${implementation.summary}`, {
       commitSha: commit.commitSha ?? "",
       changedFiles: commit.committedPaths ?? []
     });

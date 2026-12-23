@@ -7,6 +7,7 @@ import { readChangedEntries } from "../process/read-change.js";
 import { runUntrusted } from "../process/run-untrusted.js";
 import { scanWorkspace } from "../security/public-hygiene.js";
 import { createRunCancelledError } from "../agent-runtime/runtime-usage-ledger.js";
+import { reviewTests } from "./test-cases.js";
 import { resolveNodeToolCommand } from "./resolve-node-tool.js";
 
 const branchNamePattern = /^[A-Za-z0-9]+(?:[/-][A-Za-z0-9]+)*$/;
@@ -110,6 +111,7 @@ export class VerificationService {
       maxCommitMessageLength: config.maxCommitMessageLength ?? 120,
       maxPullRequestTitleLength: config.maxPullRequestTitleLength ?? 120,
       allowedPathPrefixesByRepo: config.allowedPathPrefixesByRepo ?? {},
+      allowDeletedTestFiles: config.allowDeletedTestFiles === true,
       preflightCommands: config.preflightCommands ?? [],
       allowedCommandPrefixes: config.allowedCommandPrefixes ?? [],
       envPassthrough: Array.isArray(config.envPassthrough) ? config.envPassthrough : [],
@@ -344,21 +346,33 @@ export class VerificationService {
     );
   }
 
-  /** Looks at what would be committed, and not only at where it is. */
+  /**
+   * Looks at what would be committed, and not only at where it is. `testNotes` say what the change
+   * takes away from the tests without deleting a file: a person should read that first.
+   */
   async reviewChange({ item, workspaceRoot, payload, executionMode = "" }) {
     const prefixes = this.resolveAllowedPathPrefixes(item.decision.repo_target);
     if (prefixes.length === 0) {
-      return null;
+      return { result: null };
     }
 
     try {
-      const { linkProblem } = await readChangedEntries(workspaceRoot, prefixes);
-      return linkProblem ? this.buildResult(item, "blocked", linkProblem, payload) : null;
+      const { entries, linkProblem } = await readChangedEntries(workspaceRoot, prefixes);
+      if (linkProblem) {
+        return { result: this.buildResult(item, "blocked", linkProblem, payload) };
+      }
+
+      const { deleted, weakened } = await reviewTests(workspaceRoot, entries);
+      if (deleted.length > 0 && !this.config.allowDeletedTestFiles) {
+        const reason = `the change deletes tests: ${deleted.join(", ")}; a person has to decide that`;
+        return { result: { ...this.buildResult(item, "blocked", reason, payload), needsHuman: true } };
+      }
+      return { result: null, testNotes: [...deleted.map((entry) => `${entry}: deleted`), ...weakened] };
     } catch (error) {
       if (executionMode === "real") {
         throw new Error(`the change could not be read at ${workspaceRoot}: ${error.message}`, { cause: error });
       }
-      return null;
+      return { result: null };
     }
   }
 
@@ -593,10 +607,11 @@ export class VerificationService {
       return { result: null };
     }
 
-    const scanResult =
-      (await this.reviewChange(request)) ??
+    const review = await this.reviewChange(request);
+    const result =
+      review.result ??
       (await this.enforceSensitiveScan(request, (filePath) => isInsidePaths(filePath, allowedPrefixes)));
-    return scanResult ? { result: scanResult } : this.enforceDiffGate({ ...request, paths });
+    return result ? { result } : { ...review, ...(await this.enforceDiffGate({ ...request, paths })) };
   }
 
   async runPreflight({ item, workspaceRoot, payload, executionMode = "" }) {
@@ -604,10 +619,13 @@ export class VerificationService {
     const earlyResult =
       (await this.enforceStartingPoint(request)) ??
       (await this.enforceSensitiveScan(request)) ??
-      (await this.enforcePathPolicy(request)) ??
-      (await this.reviewChange(request));
+      (await this.enforcePathPolicy(request));
     if (earlyResult) {
       return earlyResult;
+    }
+    const review = await this.reviewChange(request);
+    if (review.result) {
+      return review.result;
     }
 
     const diffGate = await this.enforceDiffGate(request);
@@ -622,6 +640,7 @@ export class VerificationService {
 
     const recheck = this.config.preflightCommands.length > 0 ? await this.recheckAfterCommands(request) : { result: null };
     const diffStat = recheck.diffStat || diffGate.diffStat;
-    return { ...(recheck.result ?? this.buildResult(item, "approved", "preflight checks passed", payload)), diffStat };
+    const testNotes = recheck.testNotes ?? review.testNotes ?? [];
+    return { ...(recheck.result ?? this.buildResult(item, "approved", "preflight checks passed", payload)), diffStat, testNotes };
   }
 }

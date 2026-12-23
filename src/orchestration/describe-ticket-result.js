@@ -27,7 +27,7 @@ function describeExecution(entry, dryRun) {
   if (entry.reasonCode === "worktree_claimed") {
     return result("execution", "triaged", entry.reason, { reasonCode: entry.reasonCode, retry: "later" });
   }
-  if (entry.incident) {
+  if (entry.needsHuman) {
     return result("execution", "needs_human", entry.reason, extras);
   }
   if (entry.status === "blocked" && entry.retryable) {

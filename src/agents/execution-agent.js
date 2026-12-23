@@ -570,7 +570,8 @@ export class ExecutionAgent {
     implementationExtras,
     diagnostics,
     memoryUsed = [],
-    diffStat = ""
+    diffStat = "",
+    testNotes = []
   }) {
     const redactionConfig = this.securityConfig?.redaction;
     const ticketDescription = compactText(
@@ -584,6 +585,16 @@ export class ExecutionAgent {
       : "";
 
     return [
+      ...(testNotes.length > 0
+        ? [
+            "## Look at the tests first",
+            "",
+            "This change takes something away from the tests. Exodia lets that pass, so a person has to judge it.",
+            "",
+            markdownList(testNotes.map(sanitizeSingleLine), { maxItems: 20, redaction: redactionConfig }),
+            ""
+          ]
+        : []),
       `# ${scopedTicket.key}: ${sanitizeSingleLine(redactText(scopedTicket.summary ?? "", redactionConfig))}`,
       "",
       "## Bug",
@@ -816,7 +827,7 @@ export class ExecutionAgent {
         this.logger?.error?.("Work stopped by an incident", { ticketKey: scopedTicket.key, reasonCode: error.code, reason: error.message });
         return await this.finishWithoutPullRequest(scopedTicket, state, executionMode, "blocked", error.message, {
           reasonCode: error.code,
-          incident: true
+          needsHuman: true
         });
       }
       if (isDeferredError(error)) {
@@ -1086,12 +1097,13 @@ export class ExecutionAgent {
         {
           ...implementationExtras,
           ...diffExtras,
+          ...(preflightResult.needsHuman ? { needsHuman: true } : {}),
           ...(preflightResult.reasonCode ? { reasonCode: preflightResult.reasonCode, retryable: true } : {})
         }
       );
     }
 
-    if (diffExtras.diffStat) {
+    if (diffExtras.diffStat || preflightResult.testNotes?.length > 0) {
       payload = {
         ...payload,
         pullRequestDescription: this.buildPullRequestDescription({
@@ -1100,7 +1112,8 @@ export class ExecutionAgent {
           implementationExtras,
           diagnostics,
           memoryUsed: decision.memory_used,
-          diffStat: diffExtras.diffStat
+          diffStat: diffExtras.diffStat,
+          testNotes: preflightResult.testNotes
         })
       };
     }

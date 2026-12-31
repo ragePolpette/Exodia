@@ -1,7 +1,8 @@
 import { loadPrompt } from "../prompts/load-prompt.js";
 import { VerificationService } from "../verification/verification-service.js";
 import { AgentPromptContextBuilder } from "../agent-runtime/agent-prompt-context.js";
-import { inferChangeType } from "../adapters/bitbucket-adapter.js";
+import { deferredStatusOf, isRunStoppedError } from "../agent-runtime/runtime-usage-ledger.js";
+import { buildChangeNames, toPublishableTicket } from "../execution/change-names.js";
 import { buildTargetPolicy, capAgentConfidence, collectTargetViolations } from "../targeting/target-policy.js";
 
 function unique(values) {
@@ -10,18 +11,6 @@ function unique(values) {
 
 function normalizeList(values) {
   return Array.isArray(values) ? values.filter(Boolean) : [];
-}
-
-function compactSingleLine(value, maxLength) {
-  const normalized = `${value ?? ""}`.replace(/\s+/g, " ").trim();
-  if (!maxLength || normalized.length <= maxLength) {
-    return normalized;
-  }
-
-  return normalized
-    .slice(0, Math.max(0, maxLength - 1))
-    .replace(/\s+\S*$/, "")
-    .trim();
 }
 
 export class VerificationAgent {
@@ -39,6 +28,7 @@ export class VerificationAgent {
     this.agentRuntime = agentRuntime;
     this.analysisArtifactStore = analysisArtifactStore;
     this.logger = logger;
+    this.redaction = runtimePromptConfig?.security?.redaction;
     this.promptContextBuilder = new AgentPromptContextBuilder(runtimePromptConfig ?? {});
     this.targetPolicy = buildTargetPolicy(runtimePromptConfig ?? {});
     this.service = new VerificationService(verificationConfig);
@@ -121,29 +111,7 @@ export class VerificationAgent {
   }
 
   buildBranchName(ticket) {
-    return this.bitbucketAdapter.planBranch(ticket);
-  }
-
-  buildCommitMessage(ticket, analysis) {
-    const summary = analysis?.proposedFix?.summary?.trim() || ticket.summary;
-    const prefix = `${inferChangeType(ticket)}(${ticket.key}): `;
-    const fallback = "implement ticket fix";
-    const compactSummary = compactSingleLine(
-      summary,
-      this.service.config.maxCommitMessageLength - prefix.length
-    ) || fallback;
-    return `${prefix}${compactSummary}`;
-  }
-
-  buildPullRequestTitle(ticket, analysis) {
-    const summary = analysis?.proposedFix?.summary?.trim() || ticket.summary;
-    const prefix = `[${ticket.key}] `;
-    const fallback = "Implement ticket fix";
-    const compactSummary = compactSingleLine(
-      summary,
-      this.service.config.maxPullRequestTitleLength - prefix.length
-    ) || fallback;
-    return `${prefix}${compactSummary}`;
+    return this.bitbucketAdapter.planBranch(toPublishableTicket(ticket, this.redaction));
   }
 
   applyAnalysisToDecision(decision, analysis) {
@@ -198,6 +166,7 @@ export class VerificationAgent {
     const refined = await this.agentRuntime.analyzeTicket({
       prompt: analysisPrompt,
       ticket: item.ticket,
+      memory: { recall: item.memoryRecall ?? null },
       mapping: {
         productTarget: analysis.productTarget,
         repoTarget: analysis.repoTarget,
@@ -241,6 +210,7 @@ export class VerificationAgent {
         task: "code_analysis",
         ticket: item.ticket,
         decision: item.decision,
+        memory: { recall: item.memoryRecall ?? null },
         mapping: {
           productTarget: item.decision.product_target ?? candidateAnalysis.productTarget,
           repoTarget: item.decision.repo_target ?? candidateAnalysis.repoTarget,
@@ -269,6 +239,10 @@ export class VerificationAgent {
 
       return analysis;
     } catch (error) {
+      if (isRunStoppedError(error)) {
+        return { deferredBy: error };
+      }
+
       this.logger?.warn("Code analysis failed; using candidate analysis", {
         ticketKey: item.ticket.key,
         provider: this.agentRuntime.provider,
@@ -305,11 +279,16 @@ export class VerificationAgent {
           prompt: prompts.audit,
           ticket: item.ticket,
           decision: currentDecision,
+          memory: { recall: item.memoryRecall ?? null },
           proposal: currentAnalysis,
           executionPayload: payload,
           refinementIteration: refinementIterations
         });
       } catch (error) {
+        if (isRunStoppedError(error)) {
+          return { deferredBy: error };
+        }
+
         this.logger?.warn("Audit runtime failed; ticket requires review", {
           ticketKey: item.ticket.key,
           provider: this.agentRuntime.provider,
@@ -320,6 +299,7 @@ export class VerificationAgent {
           provider: this.agentRuntime.provider,
           model: this.agentRuntime.model,
           verdict: "needs_refinement",
+          runtimeFailure: error.code || "AGENT_RUNTIME_FAILED",
           summary: `audit runtime failed: ${error.message}`,
           confidence: 0,
           issues: [error.message],
@@ -337,7 +317,22 @@ export class VerificationAgent {
         break;
       }
 
-      const refinedAnalysis = await this.refineAnalysis(item, currentAnalysis, currentAudit, prompts.analysis);
+      let refinedAnalysis;
+      try {
+        refinedAnalysis = await this.refineAnalysis(item, currentAnalysis, currentAudit, prompts.analysis);
+      } catch (error) {
+        if (isRunStoppedError(error)) {
+          return { deferredBy: error };
+        }
+
+        this.logger?.warn("Analysis refinement failed; ticket requires review", {
+          ticketKey: item.ticket.key,
+          provider: this.agentRuntime.provider,
+          error: error.message
+        });
+        currentAudit = { ...currentAudit, runtimeFailure: error.code || "AGENT_RUNTIME_FAILED" };
+        break;
+      }
       if (!refinedAnalysis) {
         break;
       }
@@ -353,6 +348,10 @@ export class VerificationAgent {
       decision: currentDecision,
       refinementIterations
     };
+  }
+
+  buildDeferredResult(item, error) {
+    return this.service.buildResult(item, deferredStatusOf(error), `deferred to the next run: ${error.message}`);
   }
 
   async run(items) {
@@ -378,15 +377,17 @@ export class VerificationAgent {
     for (const item of items) {
       const baseAnalysis = analysisByTicket.get(item.ticket.key) ?? this.buildFallbackAnalysis(item);
       const codeAnalysis = await this.runCodeAnalysis(item, baseAnalysis, prompts.analysis);
+      if (codeAnalysis.deferredBy) {
+        results.push(this.buildDeferredResult(item, codeAnalysis.deferredBy));
+        continue;
+      }
+
       const analyzedDecision = this.applyAnalysisToDecision(item.decision, codeAnalysis);
       const scopedTicket = this.buildScopedTicket(item.ticket, analyzedDecision);
       const branchName = this.buildBranchName(scopedTicket);
-      const commitMessage = this.buildCommitMessage(scopedTicket, codeAnalysis);
-      const pullRequestTitle = this.buildPullRequestTitle(scopedTicket, codeAnalysis);
       const payload = {
         branchName,
-        commitMessage,
-        pullRequestTitle
+        ...buildChangeNames(scopedTicket, codeAnalysis, this.service.config, this.redaction)
       };
 
       const auditLoop = await this.runAuditLoop(
@@ -398,6 +399,11 @@ export class VerificationAgent {
         payload,
         prompts
       );
+      if (auditLoop.deferredBy) {
+        results.push(this.buildDeferredResult(item, auditLoop.deferredBy));
+        continue;
+      }
+
       const refinedDecision = auditLoop.decision;
       const refinedAnalysis = auditLoop.analysis;
       let result = this.service.verify(
@@ -423,6 +429,12 @@ export class VerificationAgent {
           analysisArtifact: refinedAnalysis
         }
       );
+
+      if (auditLoop.audit?.runtimeFailure) {
+        // Nobody judged the plan: the next run tries again, and there is nothing to ask a person.
+        results.push({ ...result, runtimeFailure: auditLoop.audit.runtimeFailure });
+        continue;
+      }
 
       this.logger?.debug("Verification evaluated ticket", {
         ticketKey: result.ticketKey,

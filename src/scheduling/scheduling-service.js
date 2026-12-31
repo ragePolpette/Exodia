@@ -1,5 +1,4 @@
-import { mkdir, open, rm } from "node:fs/promises";
-import path from "node:path";
+export { withRunLock } from "./run-lock.js";
 
 const supportedScheduledCommands = new Set(["run", "triage", "execute"]);
 
@@ -39,47 +38,4 @@ export function resolveScheduleProfile(schedulingConfig = {}, profileName = "") 
     executionEnabled: profile.executionEnabled,
     report: profile.report
   };
-}
-
-export async function withRunLock(lockFile, callback) {
-  const resolvedLockFile = path.resolve(lockFile);
-  await mkdir(path.dirname(resolvedLockFile), { recursive: true });
-
-  let handle;
-  try {
-    handle = await open(resolvedLockFile, "wx");
-  } catch (error) {
-    if (error?.code === "EEXIST") {
-      throw new Error(`Another run is already holding the lock file: ${resolvedLockFile}`, { cause: error });
-    }
-
-    throw error;
-  }
-
-  try {
-    await handle.writeFile(
-      JSON.stringify(
-        {
-          pid: process.pid,
-          acquiredAt: new Date().toISOString()
-        },
-        null,
-        2
-      ),
-      "utf8"
-    );
-    await handle.close();
-    handle = null;
-
-    return await callback();
-  } finally {
-    try {
-      if (handle) {
-        await handle.close();
-      }
-      await rm(resolvedLockFile, { force: true });
-    } catch {
-      // ignore lock cleanup failures
-    }
-  }
 }

@@ -2,18 +2,19 @@
 
 ## Scope
 
-Exodia is a local-first orchestration harness. It is not intended for deployment as a publicly exposed service. This policy covers the code in this repository: the harness, its adapters, the agent runtime wrappers, redaction, public hygiene scanning, and the example configurations.
+This policy covers the code in this repository: the harness, its adapters and bridge, the agent runtime wrappers, the admin interface, redaction, the hygiene scan, the demo, and the example configurations. Exodia is a local tool. It is not intended for deployment as a publicly exposed service.
 
 ## Threat Model
 
-Exodia reads ticket content, loads context and memory, and can run a coding runtime that edits a target worktree and opens pull requests. The main risks it tries to control are:
+Exodia reads tickets and comments written by other people, starts a coding agent on a repository, and opens pull requests without supervision. [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) lists the attackers, the controls, the tests behind them, and the remaining risk.
 
-- unintended write actions: real pull requests require `allowRealPrs`, merging is blocked by default (`allowMerge`), and trust levels separate `mock`, `mcp-readonly`, and `mcp-write`
-- writes outside the intended target: execution is limited by allowlists for repositories and base branches and by the configured worktree
-- leakage of secrets or private data: reports, logs, and memory payloads are redacted, and public hygiene scans check tracked files and example configs
-- untrusted ticket content steering the agent: proposals are audited and verified (payload checks, path policy, command preflight) before execution, and the harness stops for human clarification when confidence is low
+Three things to know before you run it with write access:
 
-Credentials are expected to come from the launcher environment, an MCP dashboard, or a secret manager. They must not be stored in repository files. Do not use `.env` or `.env.local` files.
+- Allowlisted commands such as `npm test` run code the agent has just written, as your user and without a sandbox. If people you do not trust can write tickets, use a separate user account, a container, or a virtual machine.
+- If you sign in to Atlassian with the browser, the sign-in is stored in a file in your home directory, which every program of the same user can read. Prefer an API token from the vault of the dashboard.
+- Exodia has not yet run against the real Atlassian service. Start in dry-run, and with an account that has no more rights than it needs.
+
+Credentials come from the environment of the process that starts Exodia, such as an MCP dashboard or a secret manager. The Atlassian credentials are handed only to the process that talks to the servers. Credentials must not be stored in repository files. Do not use `.env` or `.env.local` files.
 
 ## Reporting a Vulnerability
 
@@ -21,9 +22,12 @@ Please report vulnerabilities privately through GitHub Security Advisories: use 
 
 Include the affected file or component, steps to reproduce, and the impact you observed. Do not include real credentials or customer data in a report.
 
+Reports that show a way around a control of the threat model are especially welcome, for example publishing a change outside the allowed paths, or making Exodia act on a comment of somebody who is not on the list.
+
 ## Not Covered
 
 - vulnerabilities in third-party coding runtimes, model providers, MCP servers, Jira, Bitbucket, or Slack
+- the remaining risks the threat model already describes
 - misconfiguration of local untracked configs, for example enabling real execution with a broad allowlist
 - exposing Exodia as a network service, which is not a supported deployment
 - findings that require an attacker to already control the host or its environment variables

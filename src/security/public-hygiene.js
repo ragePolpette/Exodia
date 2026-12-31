@@ -3,11 +3,14 @@ import path from "node:path";
 
 const STANDARD_EXAMPLE_FIELD_POLICIES = [
   { path: "adapters.jira.mcp.cloudId", allowedLiterals: [""], allowedPrefixes: ["your-"] },
-  { path: "adapters.llmContext.mcp.workspaceRoot", allowedLiterals: [""], allowedPrefixes: ["C:\\path\\to\\your\\workspace"] },
+  { path: "adapters.llmMemory.mcp.projectId", allowedLiterals: ["", "exodia"], allowedPrefixes: ["your-"] },
   { path: "adapters.llmMemory.mcp.namespace", allowedLiterals: [""], allowedPrefixes: ["your-"] },
   { path: "adapters.llmSqlDb.mcp.namespace", allowedLiterals: [""], allowedPrefixes: ["your-"] },
-  { path: "adapters.bitbucket.mcp.repository", allowedLiterals: [""], allowedPrefixes: ["your-"] },
-  { path: "adapters.bitbucket.mcp.project", allowedLiterals: [""], allowedLiteralsCaseSensitive: ["YOUR_PROJECT"] },
+  { path: "adapters.llmSqlDb.mcp.targets.prod.targetId", allowedLiterals: [""], allowedPrefixes: ["your-"] },
+  { path: "adapters.llmSqlDb.mcp.targets.dev.targetId", allowedLiterals: [""], allowedPrefixes: ["your-"] },
+  { path: "adapters.llmSqlDb.mcp.operations.recordRun.targetId", allowedLiterals: [""], allowedPrefixes: ["your-"] },
+  { path: "adapters.bitbucket.mcp.workspaceId", allowedLiterals: [""], allowedPrefixes: ["your-"] },
+  { path: "adapters.bitbucket.mcp.repoId", allowedLiterals: [""], allowedPrefixes: ["your-"] },
   { path: "adapters.bitbucket.mcp.workspaceRoot", allowedLiterals: [""], allowedPrefixes: ["C:\\path\\to\\your\\workspace"] },
   { path: "execution.baseBranch", allowedLiterals: ["main", ""] },
   { path: "execution.workspaceRoot", allowedLiterals: [""], allowedPrefixes: ["C:\\path\\to\\your\\workspace"] }
@@ -26,7 +29,7 @@ export const defaultForbiddenRegexPatterns = Object.freeze([
 const defaultSensitiveScan = {
   enabled: false,
   workspaceRoot: "",
-  includePaths: ["src", "tests", "config", "README.md", "package.json"],
+  includePaths: ["src", "tests", "config", "demo", "docs", "README.md", "SECURITY.md", "package.json"],
   forbiddenLiteralPatterns: [],
   forbiddenRegexPatterns: [...defaultForbiddenRegexPatterns],
   exampleFiles: [
@@ -40,6 +43,10 @@ const defaultSensitiveScan = {
     },
     {
       path: "config/harness.config.real.example.json",
+      jsonFieldPolicies: STANDARD_EXAMPLE_FIELD_POLICIES
+    },
+    {
+      path: "config/harness.config.claude-code.example.json",
       jsonFieldPolicies: STANDARD_EXAMPLE_FIELD_POLICIES
     },
     {

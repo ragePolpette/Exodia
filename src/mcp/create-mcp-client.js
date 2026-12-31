@@ -1,6 +1,16 @@
 import { readFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
-import { buildRuntimeProcessEnv, terminateProcessTree } from "../agent-runtime/runtime-process-policy.js";
+import { buildRuntimeProcessEnv } from "../agent-runtime/runtime-process-policy.js";
+import { createRunCancelledError } from "../agent-runtime/runtime-usage-ledger.js";
+import { createBridgeEnv } from "../security/bridge-credentials.js";
+import { terminateProcessTree } from "../process/process-tree.js";
+import { normalizeServerAlias } from "./server-registry.js";
+import { isServerUnavailable } from "./service-outage.js";
+
+/** Compares the tools a server lists with the ones Exodia calls. It calls none, so no policy applies. */
+export const checkToolsAction = "checkTools";
+
+const transientCodes = ["MCP_BRIDGE_TIMEOUT", "MCP_BRIDGE_FAILED", "MCP_SERVER_UNAVAILABLE"];
 
 export const defaultRetryableActions = Object.freeze([
   "searchTicketsByJql",
@@ -8,8 +18,14 @@ export const defaultRetryableActions = Object.freeze([
   "listTicketComments",
   "listThreadReplies",
   "findOpenPullRequest",
-  "mapTicketToCodebase",
-  "listTicketMemoryRecords",
+  "findClosedPullRequests",
+  "getPullRequest",
+  "listPullRequestComments",
+  "listPullRequestStatuses",
+  "getPullRequestFailureOutput",
+  "recall",
+  "digest",
+  "forFiles",
   "runDiagnosticQuery"
 ]);
 
@@ -20,10 +36,68 @@ function createClientError(code, message, cause) {
   return error;
 }
 
+// The tool answered and refused: retrying or treating the server as unreachable would be wrong.
+function createToolError(request, { code = "", message = "" }) {
+  const error = createClientError(
+    "MCP_TOOL_ERROR",
+    `${request.server}.${request.action} failed: ${message || code || "unknown error"}`
+  );
+  error.toolCode = code || "tool_error";
+  return error;
+}
+
+function createBridgeError(request, exitCode, bridgeError, output) {
+  if (bridgeError?.type === "tool") {
+    return createToolError(request, bridgeError);
+  }
+  if (bridgeError?.type === "unavailable" && isServerUnavailable(bridgeError)) {
+    return createClientError(bridgeError.code, bridgeError.message);
+  }
+
+  const error = createClientError("MCP_BRIDGE_FAILED", `MCP bridge failed (${exitCode}): ${bridgeError?.message ?? output}`);
+  // What went wrong in the worktree, for example GIT_REMOTE_FAILED.
+  error.bridgeCode = bridgeError?.code ?? "";
+  return error;
+}
+
+function parseBridgeError(stderr) {
+  const line = stderr.trim().split(/\r?\n/).at(-1) ?? "";
+  try {
+    const parsed = JSON.parse(line)?.error;
+    return typeof parsed?.message === "string" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 function delay(timeout) {
   return new Promise((resolve) => {
     setTimeout(resolve, timeout);
   });
+}
+
+/**
+ * The actions a server is limited to; an empty list allows them all. llm_memory and llm-memory name
+ * the same server, so an allowlist written either way applies.
+ */
+export function listAllowedActions(allowedActionsByServer, server) {
+  const alias = normalizeServerAlias(server);
+  return Object.entries(allowedActionsByServer ?? {})
+    .filter(([name]) => normalizeServerAlias(name) === alias)
+    .flatMap(([, actions]) => (Array.isArray(actions) ? actions : []));
+}
+
+function assertActionAllowed(allowedActionsByServer, server, action) {
+  if (action === checkToolsAction) {
+    return;
+  }
+  const allowed = listAllowedActions(allowedActionsByServer, server);
+  if (allowed.length > 0 && !allowed.includes(action)) {
+    throw createClientError(
+      "MCP_ACTION_NOT_ALLOWED",
+      `MCP action ${server}.${action} is not allowed by bridge policy: add it to mcpBridge.allowedActionsByServer.${server}`
+    );
+  }
 }
 
 class FixtureMcpClient {
@@ -35,14 +109,7 @@ class FixtureMcpClient {
   }
 
   assertAllowed(server, action) {
-    const allowed = this.allowedActionsByServer?.[server];
-    if (!Array.isArray(allowed) || allowed.length === 0) {
-      return;
-    }
-
-    if (!allowed.includes(action)) {
-      throw new Error(`MCP action ${server}.${action} is not allowed by bridge policy`);
-    }
+    assertActionAllowed(this.allowedActionsByServer, server, action);
   }
 
   async loadFixtures() {
@@ -70,7 +137,12 @@ class FixtureMcpClient {
       throw createClientError("MCP_FIXTURE_MISSING", `Missing MCP fixture response for ${key}`);
     }
 
-    return fixtures[key];
+    const response = fixtures[key];
+    if (response?.isError) {
+      throw createToolError({ server, action }, response.error ?? {});
+    }
+
+    return response;
   }
 }
 
@@ -85,8 +157,10 @@ class ExternalCommandMcpClient {
     retryableActions = defaultRetryableActions,
     envPassthrough = [],
     env = {},
-    processEnv = process.env
+    processEnv = process.env,
+    abortSignal = null
   } = {}) {
+    this.abortSignal = abortSignal;
     this.command = command;
     this.args = args;
     this.allowedActionsByServer = allowedActionsByServer;
@@ -96,23 +170,16 @@ class ExternalCommandMcpClient {
     this.retryableActions = new Set(Array.isArray(retryableActions) ? retryableActions : defaultRetryableActions);
     this.env = buildRuntimeProcessEnv({
       providerConfig: { envPassthrough, env },
-      processEnv
+      processEnv: createBridgeEnv(processEnv)
     });
   }
 
   isRetryable(action) {
-    return this.retryableActions.has(action);
+    return action === checkToolsAction || this.retryableActions.has(action);
   }
 
   assertAllowed(server, action) {
-    const allowed = this.allowedActionsByServer?.[server];
-    if (!Array.isArray(allowed) || allowed.length === 0) {
-      return;
-    }
-
-    if (!allowed.includes(action)) {
-      throw new Error(`MCP action ${server}.${action} is not allowed by bridge policy`);
-    }
+    assertActionAllowed(this.allowedActionsByServer, server, action);
   }
 
   async request(request) {
@@ -121,6 +188,9 @@ class ExternalCommandMcpClient {
     }
 
     this.assertAllowed(request.server, request.action);
+    if (this.isRetryable(request.action) && this.abortSignal?.aborted) {
+      throw createRunCancelledError();
+    }
 
     let lastError = null;
     const maxRetries = this.isRetryable(request.action) ? this.retries : 0;
@@ -129,7 +199,7 @@ class ExternalCommandMcpClient {
         return await this.executeRequest(request);
       } catch (error) {
         lastError = error;
-        if (attempt >= maxRetries || !["MCP_BRIDGE_TIMEOUT", "MCP_BRIDGE_FAILED"].includes(error.code)) {
+        if (attempt >= maxRetries || !transientCodes.includes(error.code)) {
           throw error;
         }
 
@@ -140,17 +210,32 @@ class ExternalCommandMcpClient {
     throw lastError;
   }
 
+  /** When Exodia stops, reads are cut short; a write (push, pull request, release) always finishes. */
   async executeRequest(request) {
+    const abortSignal = this.isRetryable(request.action) ? this.abortSignal : null;
     return new Promise((resolve, reject) => {
       const child = spawn(this.command, this.args, {
         env: this.env,
+        // Outside the terminal's process group, so that Ctrl+C does not cut a write in half.
+        detached: process.platform !== "win32" && !this.isRetryable(request.action),
         windowsHide: true,
         stdio: ["pipe", "pipe", "pipe"]
       });
 
       let stdout = "";
       let stderr = "";
+      const stop = () => {
+        clearTimeout(timeoutHandle);
+        terminateProcessTree(child);
+        reject(createRunCancelledError());
+      };
+      const settle = () => {
+        clearTimeout(timeoutHandle);
+        abortSignal?.removeEventListener("abort", stop);
+      };
+      abortSignal?.addEventListener("abort", stop, { once: true });
       const timeoutHandle = setTimeout(() => {
+        settle();
         terminateProcessTree(child);
         reject(
           createClientError(
@@ -167,13 +252,13 @@ class ExternalCommandMcpClient {
         stderr += chunk.toString();
       });
       child.on("error", (error) => {
-        clearTimeout(timeoutHandle);
+        settle();
         reject(createClientError("MCP_BRIDGE_FAILED", error.message, error));
       });
       child.on("close", (code) => {
-        clearTimeout(timeoutHandle);
+        settle();
         if (code !== 0) {
-          reject(createClientError("MCP_BRIDGE_FAILED", `MCP bridge failed (${code}): ${stderr || stdout}`));
+          reject(createBridgeError(request, code, parseBridgeError(stderr), stderr || stdout));
           return;
         }
 
@@ -184,7 +269,7 @@ class ExternalCommandMcpClient {
         }
       });
 
-      child.stdin.write(JSON.stringify(request));
+      child.stdin.write(JSON.stringify({ ...request, timeoutMs: this.timeoutMs }));
       child.stdin.end();
     });
   }

@@ -32,6 +32,15 @@ test("redaction covers API keys, bearer tokens, cloud keys, Atlassian tokens and
   assert.match(output, /owner=\[redacted:email\]/);
 });
 
+test("the decimals of a computed number are not a phone number", () => {
+  const text = "3 x 0.1 is 0.30000000000000004, -1.2000000000000002 before";
+  assert.equal(redactText(text), text);
+
+  for (const phone of ["+39 333 1234567", "02.123456789", "3331234567", "0039 0212345678", "00390212345678901"]) {
+    assert.match(redactText(`call ${phone} now`), /\[redacted:phone\]/);
+  }
+});
+
 test("runtime diagnostics redact stdout and stderr tails before they reach artifacts", () => {
   const diagnostics = buildRuntimeDiagnostics({
     message: `failed with key ${fakeOpenAiKey}`,

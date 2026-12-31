@@ -13,7 +13,10 @@ import {
   summarizeFunctionalInteractionResponse
 } from "./interaction-contracts.js";
 import { buildClarificationInsight } from "../memory/semantic-insights.js";
+import { redactText } from "../security/redaction.js";
 import { SlackMcpTransport } from "./slack-mcp-transport.js";
+
+const approvalPhase = "candidate_approval";
 
 function unique(values) {
   return [...new Set(values.filter(Boolean))];
@@ -23,8 +26,13 @@ function asArray(value) {
   return Array.isArray(value) ? value : [];
 }
 
-function responseContainsQuestionMarker(interaction, response) {
+function containsMarkerOf(interaction, response) {
   return `${response?.text ?? ""}`.includes(`[Interaction ${interaction.id}]`);
+}
+
+/** The question arrived, but the answer that says so was lost, or it never arrived. */
+function hasUnclearOutcome(error) {
+  return error.code === "MCP_BRIDGE_TIMEOUT" || error.toolCode === "outcome_unknown";
 }
 
 function isResponseAfter(sentAt, respondedAt) {
@@ -52,8 +60,11 @@ export class InteractionService {
     mcpClient,
     logger,
     securityConfig,
-    targeting
+    targeting,
+    dryRun = false
   }) {
+    this.dryRun = dryRun;
+    this.plannedQuestions = new Set();
     this.config = config;
     this.store = store;
     this.jiraAdapter = jiraAdapter;
@@ -89,14 +100,20 @@ export class InteractionService {
     return [
       `${prefix}[Interaction ${interaction.id}] Clarification required for ${ticket.key}`,
       `Phase: ${interaction.phase}`,
-      `Question: ${interaction.question}`,
-      interaction.reason ? `Why: ${interaction.reason}` : "",
+      // Written by a model from the ticket, and sent to places more people can read.
+      `Question: ${redactText(interaction.question, this.securityConfig?.redaction)}`,
+      interaction.reason ? `Why: ${redactText(interaction.reason, this.securityConfig?.redaction)}` : "",
       interaction.phase === "candidate_approval"
         ? "Reply with /exodia approve or /exodia reject. Only authorized responders are accepted."
         : "Reply here or on the configured Slack thread, optionally prefixed with /exodia answer. Only authorized responders are accepted."
     ]
       .filter(Boolean)
       .join("\n");
+  }
+
+  /** True for a ticket whose question was only planned, because this is a dry run. */
+  hasPlannedQuestion(ticketKey) {
+    return this.plannedQuestions.has(ticketKey);
   }
 
   async listPendingInteractions() {
@@ -117,8 +134,11 @@ export class InteractionService {
       return pendingForTicket;
     }
 
-    const questionCount = records.filter((record) => record.ticketKey === ticket.key).length;
-    if (questionCount >= (this.config.maxQuestionsPerTicket ?? 1)) {
+    // The limit protects people from being asked again and again; an approval is not optional.
+    const questionCount = records.filter(
+      (record) => record.ticketKey === ticket.key && record.phase !== approvalPhase
+    ).length;
+    if (phase !== approvalPhase && questionCount >= (this.config.maxQuestionsPerTicket ?? 1)) {
       this.logger?.warn("Interaction skipped because max questions per ticket was reached", {
         ticketKey: ticket.key,
         phase
@@ -128,6 +148,11 @@ export class InteractionService {
 
     const destinations = this.resolveDestinations();
     if (destinations.length === 0) {
+      return null;
+    }
+    if (this.dryRun) {
+      this.plannedQuestions.add(ticket.key);
+      this.logger?.info("Dry run: a question would be asked", { ticketKey: ticket.key, phase, destinations });
       return null;
     }
 
@@ -157,6 +182,13 @@ export class InteractionService {
           phase,
           error: error.message
         });
+        if (hasUnclearOutcome(error)) {
+          // Not asked again under another id: the next run looks for this question and posts it only if it is missing.
+          transportState.ticket =
+            (await this.findPostedQuestion(ticket, interaction).catch(() => null)) ??
+            { commentId: "", sentAt: interaction.createdAt, ticketKey: ticket.key, unconfirmed: true };
+          delivered += 1;
+        }
       }
     }
 
@@ -193,6 +225,37 @@ export class InteractionService {
     return stored;
   }
 
+  async findPostedQuestion(ticket, interaction) {
+    const comments = asArray(await this.jiraAdapter.listInteractionResponses(ticket, interaction));
+    const posted = comments.find((comment) => containsMarkerOf(interaction, comment));
+    return posted ? { commentId: posted.externalId, sentAt: posted.respondedAt || interaction.createdAt, ticketKey: ticket.key } : null;
+  }
+
+  /** Settles a question of which nobody knows whether it reached the ticket. */
+  async confirmQuestion(ticket, interaction) {
+    if (this.dryRun || !interaction.transportState?.ticket?.unconfirmed || !this.jiraAdapter?.postInteractionQuestion) {
+      return interaction;
+    }
+    try {
+      const ticketState =
+        (await this.findPostedQuestion(ticket, interaction)) ??
+        (await this.jiraAdapter.postInteractionQuestion(ticket, interaction, this.formatQuestionMessage(interaction, ticket)));
+      const confirmed = { ...interaction, transportState: { ...interaction.transportState, ticket: ticketState } };
+      await this.store.upsert([confirmed]);
+      return confirmed;
+    } catch (error) {
+      this.logger?.warn("Ticket interaction is still not confirmed", { ticketKey: ticket.key, error: error.message });
+      return interaction;
+    }
+  }
+
+  /** Exodia's own comments carry a marker or its prefix, also when they belong to another question. */
+  isOwnMessage(interaction, response) {
+    const isQuestion = response.source === "ticket" && response.externalId && response.externalId === interaction.transportState?.ticket?.commentId;
+    const prefix = this.config.messagePrefix ?? "[Exodia]";
+    return isQuestion || /\[Interaction [\w-]+\]/.test(response.text) || (prefix && response.text.trimStart().startsWith(prefix));
+  }
+
   async collectResponses(ticket, interaction) {
     const responses = [];
 
@@ -224,7 +287,7 @@ export class InteractionService {
 
     return responses
       .filter((response) => response.text)
-      .filter((response) => !responseContainsQuestionMarker(interaction, response))
+      .filter((response) => !this.isOwnMessage(interaction, response))
       .filter((response) => this.acceptResponse(ticket, interaction, response))
       .map((response) =>
         interaction.phase === "candidate_approval" ? response : stripAnswerCommand(response)
@@ -285,7 +348,7 @@ export class InteractionService {
         this.logger?.debug("Semantic memory interaction capture skipped", {
           ticketKey: ticket.key,
           interactionId: interaction.id,
-          error: error.message
+          error: error.toolCode ?? error.message
         });
       }
     }
@@ -366,7 +429,8 @@ export class InteractionService {
     const preparedTickets = [];
 
     for (const ticket of tickets) {
-      const interaction = byTicket.get(ticket.key);
+      const pendingInteraction = byTicket.get(ticket.key);
+      const interaction = pendingInteraction && (await this.confirmQuestion(ticket, pendingInteraction));
       if (!interaction) {
         const resolvedInteraction = resolvedByTicket.get(ticket.key);
         if (

@@ -10,6 +10,7 @@ Il runtime LLM non deve mai diventare release manager.
 Ricevi solo ticket gia` classificati e verificati.
 Lavora nel target worktree configurato e rispetta `product_target`, `repo_target`, `area` e `implementation_hint`.
 Non reinterpretare il mapping con euristiche diverse da quelle gia` risolte da triage, audit e target rules.
+Scrivi i testi per le persone (`summary`, risultati, domande) nella lingua del ticket o, se c'e` `reviewFeedback`, in quella dei commenti: finiscono nella pull request e nelle risposte.
 
 ## Fase `implementation`
 

@@ -69,12 +69,6 @@
         "ticketSource": "config.mockTickets"
       }
     },
-    "llmContext": {
-      "kind": "mock",
-      "mock": {
-        "mappingSource": "ticket.contextMapping"
-      }
-    },
     "llmMemory": {
       "kind": "mock",
       "mock": {

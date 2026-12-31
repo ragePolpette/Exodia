@@ -1,13 +1,28 @@
 #!/usr/bin/env node
+import { existsSync } from "node:fs";
+import { runCycle } from "./orchestration/run-cycle.js";
 import { runHarness } from "./orchestration/run-harness.js";
-import { loadConfig } from "./config/load-config.js";
+import { renderDoctorReport, runDoctor } from "./doctor/doctor-service.js";
+import { loadConfig as readConfig } from "./config/load-config.js";
 import { InteractionStore } from "./interaction/interaction-store.js";
 import { collectMonitoringSnapshot } from "./monitoring/monitoring-service.js";
 import { renderMonitoringSnapshot } from "./monitoring/render-monitor-report.js";
 import { renderPublishReadinessReport, runPublishReadinessReview } from "./review/publish-readiness.js";
 import { resolveWorkspaceRootForChecks } from "./review/resolve-check-workspace.js";
 import { resolveScheduleProfile, withRunLock } from "./scheduling/scheduling-service.js";
+import { hideBridgeCredentials, takeBridgeCredentials } from "./security/bridge-credentials.js";
+import { takeRegistryCredentials } from "./security/registry-credentials.js";
 import { renderScanReport, scanWorkspace } from "./security/public-hygiene.js";
+import { releaseHeldLocksSync } from "./scheduling/run-lock.js";
+import { killRunningProcessesSync } from "./process/run-process.js";
+import { serve, takeAdminToken } from "./serve/serve.js";
+
+/** Every command starts here, so nothing is started before the credentials are out of the environment. */
+async function loadConfig(configPath) {
+  const config = await readConfig(configPath);
+  await takeRegistryCredentials(config);
+  return config;
+}
 
 function parseArgs(argv) {
   const [first, ...remaining] = argv;
@@ -22,6 +37,8 @@ function parseArgs(argv) {
     limit: 20,
     profile: "",
     ignoreLock: false,
+    probe: false,
+    json: false,
     help: false
   };
 
@@ -83,6 +100,16 @@ function parseArgs(argv) {
       continue;
     }
 
+    if (value === "--probe") {
+      options.probe = true;
+      continue;
+    }
+
+    if (value === "--json") {
+      options.json = true;
+      continue;
+    }
+
     if (value === "--help" || value === "-h") {
       options.help = true;
     }
@@ -103,6 +130,9 @@ function renderHelp() {
     "  node src/cli.js questions --config ./config/harness.config.example.json",
     "  node src/cli.js monitor --config ./config/harness.config.example.json --limit 20",
     "  node src/cli.js schedule-run --config ./config/harness.config.example.json --profile triage",
+    "  node src/cli.js cycle --config ./config/harness.config.example.json --dry-run",
+    "  node src/cli.js serve --config ./config/harness.config.example.json --dry-run",
+    "  node src/cli.js doctor --config ./config/harness.config.claude-code.example.json --probe",
     "",
     "Commands:",
     "  run      triage + execution",
@@ -112,6 +142,9 @@ function renderHelp() {
     "  review   publish-readiness review for docs, examples and hygiene",
     "  questions list pending human-in-the-loop questions",
     "  monitor  aggregate local run summaries and JSONL logs",
+    "  doctor   check node, git, agent runtime, target worktree, policies and MCP servers",
+    "  cycle    one unattended cycle: open pull requests first, then new tickets",
+    "  serve    repeat the cycle every unattended.intervalMinutes, with a loopback admin interface",
     "  schedule-run run a configured manual scheduling profile with a lock file",
     "",
     "Options:",
@@ -124,6 +157,8 @@ function renderHelp() {
     "  --limit <n>       number of recent runs for monitor",
     "  --profile <name>  scheduling profile name for schedule-run",
     "  --ignore-lock     bypass run lock protection for run, triage, execute and schedule-run",
+    "  --probe           doctor: also make one minimal paid runtime call",
+    "  --json            doctor and cycle: machine-readable output",
     "  --help            show this help"
   ].join("\n");
 }
@@ -143,7 +178,82 @@ function renderSummary(summary) {
   return summary.finalReport;
 }
 
+function renderCycle(result) {
+  return [
+    "Exodia Cycle",
+    `Status: ${result.status}${result.reasonCode ? ` (${result.reasonCode})` : ""}`,
+    `Run id: ${result.id}`,
+    `Pull requests followed: ${result.followUps ?? 0}`,
+    `Tickets taken on: ${result.intake ?? 0}`,
+    `Pull requests opened: ${result.pullRequestsOpened ?? 0}`,
+    `Cost: $${(result.costUsd ?? 0).toFixed(4)}`,
+    ...(result.error ? [`Error: ${result.error}`] : [])
+  ].join("\n");
+}
+
+/** Ctrl+C and SIGTERM end the work in an orderly way; a second one does not wait any longer. */
+async function runUntilStopped(callback) {
+  const controller = new AbortController();
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+    process.on(signal, () => {
+      if (controller.signal.aborted) {
+        killRunningProcessesSync();
+        releaseHeldLocksSync();
+        process.exit(130);
+      }
+      controller.abort();
+    });
+  }
+
+  try {
+    return await callback(controller.signal);
+  } finally {
+    if (controller.signal.aborted) {
+      process.exitCode = 130;
+    }
+  }
+}
+
+async function runCycleCommand(options) {
+  const config = await loadConfig(options.configPath);
+  if (existsSync(config.unattended.pauseFile)) {
+    console.log(options.json ? JSON.stringify({ status: "paused" }) : "Exodia is paused, no cycle was run.");
+    return;
+  }
+
+  const result = await runUntilStopped((abortSignal) =>
+    runCycle({
+      config,
+      abortSignal,
+      dryRunOverride: options.dryRun,
+      executionEnabledOverride: options.executionEnabled
+    })
+  );
+  console.log(options.json ? JSON.stringify(result, null, 2) : renderCycle(result));
+  if (result.status === "failed" || result.status === "skipped") {
+    process.exitCode = 1;
+  }
+}
+
+async function runServeCommand(options, token) {
+  const exitCode = await serve({
+    token,
+    config: await loadConfig(options.configPath),
+    dryRunOverride: options.dryRun,
+    executionEnabledOverride: options.executionEnabled
+  });
+  // Nothing may keep a stopped service alive; on Windows a pipe is written asynchronously.
+  await new Promise((resolve) => {
+    process.stdout.write("", resolve);
+  });
+  process.exit(exitCode);
+}
+
 async function main() {
+  // Before anything else is started: what it starts has no use for the admin key, and only the
+  // bridge has one for the credentials.
+  const token = takeAdminToken();
+  takeBridgeCredentials();
   const options = parseArgs(process.argv.slice(2));
   if (options.help) {
     console.log(renderHelp());
@@ -169,6 +279,15 @@ async function main() {
     const workspaceRoot = await resolveWorkspaceRootForChecks(config, process.cwd());
     const result = await runPublishReadinessReview(workspaceRoot, config.verification?.sensitiveScan);
     console.log(renderPublishReadinessReport(result));
+    if (result.status !== "passed") {
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  if (options.command === "doctor") {
+    const result = await runDoctor(await loadConfig(options.configPath), { probe: options.probe });
+    console.log(hideBridgeCredentials(options.json ? JSON.stringify(result, null, 2) : renderDoctorReport(result)));
     if (result.status !== "passed") {
       process.exitCode = 1;
     }
@@ -216,6 +335,16 @@ async function main() {
     return;
   }
 
+  if (options.command === "cycle") {
+    await runCycleCommand(options);
+    return;
+  }
+
+  if (options.command === "serve") {
+    await runServeCommand(options, token);
+    return;
+  }
+
   if (options.command === "schedule-run") {
     const config = await loadConfig(options.configPath);
     if (!config.scheduling?.enabled) {
@@ -223,7 +352,7 @@ async function main() {
     }
 
     const profile = resolveScheduleProfile(config.scheduling, options.profile);
-    const runScheduledProfile = async () => {
+    const runScheduledProfile = async (abortSignal) => {
       const modeOverride =
         profile.command === "triage"
           ? "triage-only"
@@ -234,7 +363,8 @@ async function main() {
         configPath: options.configPath,
         modeOverride,
         dryRunOverride: profile.dryRun,
-        executionEnabledOverride: profile.executionEnabled
+        executionEnabledOverride: profile.executionEnabled,
+        abortSignal
       });
       console.log(
         renderSummary({
@@ -246,11 +376,11 @@ async function main() {
     };
 
     if (options.ignoreLock) {
-      await runScheduledProfile();
+      await runUntilStopped(runScheduledProfile);
       return;
     }
 
-    await withRunLock(config.scheduling.lockFile, runScheduledProfile);
+    await withRunLock(config.scheduling.lockFile, () => runUntilStopped(runScheduledProfile));
     return;
   }
 
@@ -260,12 +390,13 @@ async function main() {
       : options.command === "execute"
         ? "triage-and-execution"
         : undefined;
-  const runDirect = async () => {
+  const runDirect = async (abortSignal) => {
     const summary = await runHarness({
       configPath: options.configPath,
       modeOverride,
       dryRunOverride: options.dryRun,
-      executionEnabledOverride: options.executionEnabled
+      executionEnabledOverride: options.executionEnabled,
+      abortSignal
     });
 
     const effectiveReport =
@@ -274,16 +405,16 @@ async function main() {
     console.log(renderSummary({ ...summary, report: effectiveReport }));
   };
 
+  const config = await loadConfig(options.configPath);
   if (options.ignoreLock) {
-    await runDirect();
+    await runUntilStopped(runDirect);
     return;
   }
 
-  const config = await loadConfig(options.configPath);
-  await withRunLock(config.scheduling.lockFile, runDirect);
+  await withRunLock(config.scheduling.lockFile, () => runUntilStopped(runDirect));
 }
 
 main().catch((error) => {
-  console.error(error instanceof Error ? error.stack : String(error));
+  console.error(hideBridgeCredentials(error instanceof Error ? error.stack : String(error)));
   process.exitCode = 1;
 });

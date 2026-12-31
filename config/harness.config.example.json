@@ -12,19 +12,10 @@
         "ticketSource": "config.mockTickets"
       },
       "mcp": {
-        "server": "atlassian_rovo_mcp",
+        "server": "atlassian",
+        "cloudId": "your-site.atlassian.net",
         "jql": "project = YOUR_PROJECT AND statusCategory != Done",
         "filterId": ""
-      }
-    },
-    "llmContext": {
-      "kind": "mock",
-      "mock": {
-        "mappingSource": "ticket.contextMapping"
-      },
-      "mcp": {
-        "server": "llm_context",
-        "workspaceRoot": "C:\\path\\to\\your\\workspace"
       }
     },
     "llmMemory": {
@@ -33,8 +24,21 @@
         "backend": "file"
       },
       "mcp": {
-        "server": "llm_memory",
-        "namespace": "your-harness-namespace"
+        "server": "llm-memory",
+        "projectId": "your-harness-project",
+        "agentId": "exodia",
+        "autoCreateProject": true,
+        "recall": {
+          "enabled": true,
+          "limit": 6,
+          "budgetChars": 6000,
+          "minSimilarity": 0
+        },
+        "claims": {
+          "enabled": true,
+          "ttlMinutes": 120
+        },
+        "fallbackToMockOnError": true
       }
     },
     "llmSqlDb": {
@@ -43,36 +47,26 @@
         "recordRuns": true
       },
       "mcp": {
-        "server": "llm_db_prod_mcp",
+        "server": "llm-sql-db-mcp",
         "enabled": false,
-        "namespace": "your-harness-namespace",
-        "topology": "unified",
-        "operations": {
-          "recordRun": {
-            "server": "llm_db_dev_mcp",
-            "action": "recordHarnessRun",
-            "enabled": false,
-            "database": "dev",
-            "sql": ""
-          }
-        },
+        "defaultDatabase": "prod",
         "targets": {
           "prod": {
-            "server": "llm_db_prod_mcp",
-            "database": "prod",
-            "access": "read-only",
-            "action": "runDiagnosticQuery",
+            "targetId": "",
             "maxRows": 50
           },
           "dev": {
-            "server": "llm_db_dev_mcp",
-            "database": "dev",
-            "access": "schema-and-tests",
-            "action": "runDiagnosticQuery",
+            "targetId": "",
             "maxRows": 50
           }
         },
-        "defaultDatabase": "prod"
+        "operations": {
+          "recordRun": {
+            "enabled": false,
+            "targetId": "",
+            "sql": ""
+          }
+        }
       }
     },
     "bitbucket": {
@@ -82,9 +76,9 @@
         "existingPullRequests": []
       },
       "mcp": {
-        "server": "llm_bitbucket_mcp",
-        "repository": "your-repository",
-        "project": "YOUR_PROJECT",
+        "server": "atlassian",
+        "workspaceId": "your-workspace",
+        "repoId": "your-repository",
         "workspaceRoot": "C:\\path\\to\\your\\workspace",
         "operations": {
           "findOpenPullRequest": {
@@ -234,6 +228,12 @@
       "enabled": false,
       "rootDir": "../data/logs"
     }
+  },
+  "unattended": {
+    "intervalMinutes": 15,
+    "maxOpenPullRequests": 3,
+    "maxTicketsPerCycle": 1,
+    "stateDirectory": "../data/unattended"
   },
   "scheduling": {
     "enabled": true,

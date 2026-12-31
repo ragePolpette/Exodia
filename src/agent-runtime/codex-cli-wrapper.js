@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { terminateProcessTree } from "./runtime-process-policy.js";
+import { terminateProcessTree } from "../process/process-tree.js";
 import { UNTRUSTED_INPUT_INSTRUCTION, wrapUntrustedPayload } from "./untrusted-input.js";
 import { AgentRuntimeInvocationError, buildRuntimeDiagnostics, isAgentRuntimeInvocationError } from "./runtime-diagnostics.js";
 

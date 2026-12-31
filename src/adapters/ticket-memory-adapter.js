@@ -1,4 +1,4 @@
-import { createMemoryRecord, normalizeMemoryRecord } from "../contracts/memory-record.js";
+import { createMemoryRecord, isDryRunRecord, normalizeMemoryRecord } from "../contracts/memory-record.js";
 
 export class TicketMemoryAdapter {
   constructor(store) {
@@ -9,6 +9,15 @@ export class TicketMemoryAdapter {
   async listRecords() {
     const records = await this.store.list();
     return records.map(normalizeMemoryRecord);
+  }
+
+  /** Called by real runs: otherwise a ticket planned in a dry run would count as done forever. */
+  async forgetDryRuns() {
+    const records = await this.listRecords();
+    const kept = records.filter((record) => !isDryRunRecord(record));
+    if (kept.length < records.length) {
+      await this.store.saveAll(kept);
+    }
   }
 
   async upsertRecords(records) {

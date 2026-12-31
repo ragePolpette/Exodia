@@ -1,24 +1,44 @@
+# Registry read by src/mcp/run-bridge.js. Each server uses either:
+#   url = "..."                       streamable HTTP, optionally with bearer_token_env_var, or with
+#                                     basic_user_env_var and basic_token_env_var
+#   command = "...", args = [...]     a local stdio server, optionally with cwd and an env table
+# The *_env_var settings name an environment variable, never the token itself. Uncomment them only
+# when that server runs with authentication, and list the variables in mcpBridge.envPassthrough.
+
 [mcp_servers.llm-memory]
-command = "npx"
-args = ["-y", "mcp-remote", "http://127.0.0.1:8767/mcp", "--transport", "http-only"]
+url = "http://127.0.0.1:8767/mcp"
+# bearer_token_env_var = "LLM_MEMORY_API_TOKEN"
 
-[mcp_servers.llm-context]
-command = "npx"
-args = ["-y", "mcp-remote", "http://127.0.0.1:8765/mcp", "--transport", "http-only"]
+[mcp_servers.llm-sql-db-mcp]
+url = "http://127.0.0.1:8784/mcp"
+# bearer_token_env_var = "DB_MCP_API_KEY"
+# Production results may be anonymized by a local model, which can take longer than a plain read.
+tool_timeout_sec = 120
 
-[mcp_servers.llm-db-dev-mcp]
-command = "npx"
-args = ["-y", "mcp-remote", "http://127.0.0.1:8781/mcp", "--transport", "http-only"]
+# Jira and Bitbucket: the official Atlassian MCP server, version 2. "tools=all" is required, without
+# it the server lists only a few tools. Exodia calls a fixed list of tools, whatever the server offers.
+#
+# Sign-in with the email address of the account and a personal API token. The dashboard sets the two
+# variables from its vault when it starts Exodia; keep these names. An administrator of the Atlassian
+# organization must allow sign-in with API tokens. Only the bridge ever sees the values.
+# The scopes of the token must cover read:jira, write:jira, search:jira, read:bitbucket and
+# write:bitbucket, each followed by ":agent-interface".
+[mcp_servers.atlassian]
+url = "https://mcp.atlassian.com/v2/mcp?tools=all"
+basic_user_env_var = "ATLASSIAN_EMAIL"
+basic_token_env_var = "ATLASSIAN_API_TOKEN"
+# With the key of a service account, instead of the two lines above:
+# bearer_token_env_var = "ATLASSIAN_SERVICE_ACCOUNT_KEY"
 
-[mcp_servers.llm-db-prod-mcp]
-command = "npx"
-args = ["-y", "mcp-remote", "http://127.0.0.1:8782/mcp", "--transport", "http-only"]
-
-[mcp_servers.atlassian-rovo-mcp]
-command = "npx"
-args = ["-y", "mcp-remote@latest", "https://mcp.atlassian.com/v1/mcp"]
-startup_timeout_sec = 25.0
-
-[mcp_servers.llm-bitbucket-mcp]
-command = "npx"
-args = ["-y", "mcp-remote", "http://127.0.0.1:8783/mcp", "--transport", "http-only"]
+# Alternative for the command line, without the dashboard: replace the entry above with this one and
+# sign in once, by hand, in a terminal. Approve in the browser, then press Ctrl+C.
+#   npx -y mcp-remote@0.19.0 "https://mcp.atlassian.com/v2/mcp?tools=all" --transport http-only
+# mcp-remote keeps and renews the sign-in in your home directory. Exodia adds "--device-code" when it
+# starts mcp-remote, so an unattended run uses that sign-in but never opens a browser. Keep the
+# version: Exodia refuses to start an older or unnamed one, because it could open a browser. Every
+# program of the same user can read the stored sign-in; for unattended use prefer the token. Keep the
+# address the same in both places: the sign-in is stored for that address.
+# [mcp_servers.atlassian]
+# command = "npx"
+# args = ["-y", "mcp-remote@0.19.0", "https://mcp.atlassian.com/v2/mcp?tools=all", "--transport", "http-only"]
+# startup_timeout_sec = 60

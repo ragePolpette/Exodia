@@ -140,7 +140,7 @@ test("triage skips already rejected ticket when no new conditions exist", async 
   assert.equal(summary.triage[0].product_target, "legacy");
 });
 
-test("triage skips out-of-scope ticket when llm-context mapping is not in scope", async () => {
+test("triage skips out-of-scope ticket when the mapping is not in scope", async () => {
   const summary = await runTriageScenario({
     mockTickets: [
       {

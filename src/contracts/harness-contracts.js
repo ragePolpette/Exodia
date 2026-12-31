@@ -1,7 +1,5 @@
 export const supportedModes = ["triage-only", "triage-and-execution"];
 
-export const productTargets = ["legacy", "public-app", "automation-bot", "unknown"];
-
 export const triageStatuses = [
   "skipped_out_of_scope",
   "skipped_already_rejected",
@@ -10,13 +8,21 @@ export const triageStatuses = [
   "not_feasible",
   "feasible",
   "feasible_low_confidence",
-  "blocked"
+  "blocked",
+  "deferred_budget",
+  "deferred_unavailable",
+  "interrupted"
 ];
 
-export const verificationStatuses = ["approved", "blocked", "needs_review"];
+export const verificationStatuses = ["approved", "blocked", "needs_review", "deferred_budget", "deferred_unavailable", "interrupted"];
 export const auditVerdicts = ["approved", "needs_refinement", "blocked"];
 
-export const terminalOutcomes = ["not_feasible", "pr_opened", "implemented", "blocked"];
+export const terminalOutcomes = ["not_feasible", "pr_opened", "implemented", "blocked", "merged", "declined"];
+
+/** Work that did not run to its end for reasons unrelated to the ticket: nothing is remembered about it. */
+export function isDeferredStatus(status) {
+  return ["deferred_budget", "deferred_unavailable", "interrupted"].includes(status);
+}
 
 export function assertTriageStatus(status) {
   if (!triageStatuses.includes(status)) {
@@ -24,9 +30,10 @@ export function assertTriageStatus(status) {
   }
 }
 
+/** Only the shape: which targets exist is decided by targeting.rules and enforced by the target policy. */
 export function assertProductTarget(target) {
-  if (!productTargets.includes(target)) {
-    throw new Error(`Unsupported product target: ${target}`);
+  if (typeof target !== "string" || !/^[^\p{Cc}]{1,100}$/u.test(target)) {
+    throw new Error(`Invalid product target: ${JSON.stringify(target)}`);
   }
 }
 
